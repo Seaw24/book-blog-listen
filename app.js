@@ -7,6 +7,7 @@ const fmt = s => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s /
 const au = $('au');
 let S = { token: '', repo: 'Seaw24/pdf-listen-data' };
 let cur = null, urls = [], pollT = null, lastSave = 0;
+const APP_VERSION = 6;
 
 const msg = (t, keep) => { $('msg').textContent = t || ''; if (t && !keep) setTimeout(() => { if ($('msg').textContent === t) $('msg').textContent = ''; }, 6000); };
 
@@ -43,7 +44,8 @@ async function renderLib() {
     let meta, pct = 0;
     if (it.status === 'ready') {
       pct = it.duration ? Math.min(100, Math.round((pos[it.id].t || 0) / it.duration * 100)) : 0;
-      meta = `${Math.round(it.duration / 60)} min · ${pct >= 98 ? 'finished' : pct ? pct + '% listened' : 'not started'}` +
+      const vn = { am_michael: 'Michael', af_heart: 'Heart' }[it.tl?.voice] || it.tl?.voice || '';
+      meta = `${Math.round(it.duration / 60)} min${vn ? ' · ' + esc(vn) + ' voice' : ''} · ${pct >= 98 ? 'finished' : pct ? pct + '% listened' : 'not started'}` +
         (it.figures ? ` · ${it.figures} diagram${it.figures > 1 ? 's' : ''}` : '') +
         (it.missing ? ` · ${it.missing} image${it.missing > 1 ? 's' : ''} missing from PDF` : '');
     } else if (it.status === 'failed') meta = `<span class="badge">Failed</span> ${esc(it.error || '')}`;
@@ -143,6 +145,7 @@ async function sync(quiet) {
       if (!l && await DB.get('kv', 'deleted:' + it.id)) continue;
       await download(it, l);
       got++;
+      if (cur && cur.id === it.id) { const wasOpen = !$('playView').classList.contains('hide'); cleanup(); if (wasOpen) openItem(it.id); }
     }
     const waiting = (await items()).filter(i => i.status === 'converting');
     if (waiting.length) await runNote(waiting);
@@ -391,7 +394,9 @@ $('saveSet').onclick = async () => {
   msg('Saved.'); show('lib'); sync();
 };
 async function storageNote() {
-  try { const e = await navigator.storage.estimate(); $('storage').textContent = `Using ${(e.usage / 1e6).toFixed(0)} MB on this phone.`; } catch (_) {}
+  let t = `App version ${APP_VERSION}.`;
+  try { const e = await navigator.storage.estimate(); t += ` Using ${(e.usage / 1e6).toFixed(0)} MB on this phone.`; } catch (_) {}
+  $('storage').textContent = t;
 }
 
 // ---------- boot ----------
@@ -404,7 +409,9 @@ async function storageNote() {
   if (!S.token) msg('First time: tap the gear and add your GitHub token.', true);
   else sync(true);
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+    let had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && au.paused) location.reload(); had = true; });
     if (!navigator.serviceWorker.controller && navigator.onLine) msg('Saving the app for offline. Close it and open it again once, then it works with no signal.', true);
   }
 })();
