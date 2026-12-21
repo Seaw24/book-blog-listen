@@ -139,7 +139,7 @@ async function sync(quiet) {
     }
     for (const it of idx.items) {
       const l = local[it.id];
-      if (l && l.status === 'ready') continue;
+      if (l && l.status === 'ready' && (!it.added || l.added === it.added)) continue;
       if (!l && await DB.get('kv', 'deleted:' + it.id)) continue;
       await download(it, l);
       got++;
