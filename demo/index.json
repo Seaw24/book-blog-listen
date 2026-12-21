@@ -1,0 +1,17 @@
+{
+ "items": [
+  {
+   "id": "sample-hash-tables",
+   "title": "Sample: hash tables",
+   "duration": 38.4,
+   "files": [
+    "audio.mp3",
+    "timeline.json",
+    "fig-01.png"
+   ],
+   "figures": 1,
+   "missing_images": 0,
+   "added": "2026-12-21T09:40:00Z"
+  }
+ ]
+}
