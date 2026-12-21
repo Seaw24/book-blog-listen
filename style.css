@@ -64,10 +64,11 @@ section{max-width:760px;margin:0 auto;padding:16px}
 .s{cursor:pointer;border-radius:4px;transition:background .15s}
 .s.on{background:color-mix(in srgb,var(--em) 28%,transparent);box-decoration-break:clone;-webkit-box-decoration-break:clone}
 h3.seg{font-size:1.3em;line-height:1.25;margin-top:26px}
-figure.seg{margin:18px -10px;padding:12px;background:var(--pink);cursor:pointer}
+figure.seg,figure.seg.on{margin:18px -10px;padding:12px;background:var(--pink);cursor:pointer}
+figure.seg.on,.gap.on{box-shadow:inset 4px 0 0 var(--em)}
 figure img{display:block;width:100%;height:auto;border-radius:6px;background:#fff}
 figcaption,.gap{font-size:15px}
-.gap{background:var(--pink);cursor:pointer}
+.gap,.gap.on{background:var(--pink);cursor:pointer}
 .pg{font-size:12px;color:var(--mute)}
 #setView label{display:block;margin:14px 0;font-weight:600}
 #setView input{display:block;width:100%;margin-top:6px;font:16px/1.4 inherit;padding:12px;border:2px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
