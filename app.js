@@ -403,6 +403,9 @@ async function storageNote() {
   show('lib');
   if (!S.token) msg('First time: tap the gear and add your GitHub token.', true);
   else sync(true);
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+    if (!navigator.serviceWorker.controller && navigator.onLine) msg('Saving the app for offline. Close it and open it again once, then it works with no signal.', true);
+  }
 })();
 }
