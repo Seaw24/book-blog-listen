@@ -11,7 +11,7 @@ const fmtLong = s => { const m = Math.round((s || 0) / 60); return m >= 60 ? `${
 const au = $('au');
 let S = { token: '', repo: 'Seaw24/pdf-listen-data' };
 let pollT = null, lastSave = 0;
-const APP_VERSION = 11;
+const APP_VERSION = 12;
 const VOICES = { am_michael: 'Michael', af_heart: 'Heart' };
 const ICON = {
   more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
@@ -416,6 +416,11 @@ async function sync(quiet) {
     }
     for (const it of idx.items) {
       const l = local[it.id];
+      // parts saved by older versions lack the book fields: add them so they fold into one book
+      if (l && it.book && (l.book !== it.book || l.part !== it.part || l.parts !== it.parts || l.title !== it.title)) {
+        Object.assign(l, { book: it.book, part: it.part, parts: it.parts, title: it.title });
+        await DB.put('items', l);
+      }
       if (l && l.status === 'ready' && (!it.added || l.added === it.added)) continue;
       if (!l && (await DB.get('kv', 'deleted:' + it.id) || (it.book && await DB.get('kv', 'deleted:' + it.book)))) { gone.push({ id: it.id, book: it.book, title: it.title, duration: it.duration }); continue; }
       try { await download(it, l); got++; }
@@ -905,6 +910,25 @@ async function storageNote() {
   $('storage').textContent = t;
 }
 
+// ---------- updates ----------
+// On every online launch, ask the server which version is live. If it is newer
+// than this copy, drop the offline copy and reload once, so updates land right away.
+async function checkVersion(regP) {
+  if (!navigator.onLine) return;
+  try {
+    const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+    const live = (await r.json()).v;
+    if (!(live > APP_VERSION) || sessionStorage.getItem('upd') == String(live)) return;
+    sessionStorage.setItem('upd', String(live));
+    while (!au.paused) await new Promise(res => setTimeout(res, 5000));
+    msg('Updating the app…', true);
+    const reg = await regP;
+    try { await reg?.update(); } catch (_) {}
+    for (const k of await caches.keys()) await caches.delete(k);
+    location.reload();
+  } catch (_) {}
+}
+
 // ---------- boot ----------
 (async () => {
   const s = await DB.get('kv', 'settings');
@@ -921,7 +945,8 @@ async function storageNote() {
   if (!S.token && S.repo !== 'demo') msg('First time: tap the gear and add your GitHub token.', true);
   else sync(true);
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+    const reg = navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => { r.update().catch(() => {}); return r; }).catch(() => null);
+    checkVersion(reg);
     let had = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && au.paused) location.reload(); had = true; });
     if (!navigator.serviceWorker.controller && navigator.onLine) msg('Saving the app for offline. Close it and open it again once, then it works with no signal.', true);

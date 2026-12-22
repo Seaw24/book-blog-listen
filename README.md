@@ -9,3 +9,5 @@ A Home Screen web app that turns PDFs into audio you can play offline.
 - This repo (book-blog-listen) only holds the app code. Your files and token never go here.
 
 Install: open the GitHub Pages link in Safari, Share, Add to Home Screen. Then tap the gear and paste a fine-grained token that can read and write `pdf-listen-data` (Contents read/write, Actions read).
+
+Releasing: bump APP_VERSION in app.js, the cache name in sw.js and the number in version.json together. Phones on version 12 or later check version.json at launch and update themselves.
