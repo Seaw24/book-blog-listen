@@ -115,7 +115,7 @@ function progressOf(b, pos, meta) {
   if (!b.parts.length) return 0;
   if (meta.finished) return 100;
   const a = offsetOf(b, pos.p || 1) + (pos.t || 0);
-  return b.est ? Math.min(100, Math.round(a / b.est * 100)) : 0;
+  return b.est ? Math.min(100, Math.max(a > 10 ? 1 : 0, Math.round(a / b.est * 100))) : 0;
 }
 
 function chaptersOf(b) {
@@ -242,6 +242,7 @@ function openSheet(html, fn) {
 }
 function closeSheet() { $('scrim').classList.add('hide'); $('sheet').classList.add('hide'); $('sheetBody').innerHTML = ''; sheetFn = null; }
 $('scrim').onclick = closeSheet;
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('sheet').classList.contains('hide')) closeSheet(); });
 $('sheetBody').addEventListener('click', e => { const t = e.target.closest('[data-a]'); if (t && sheetFn) sheetFn(t.dataset.a, t, e); });
 $('sheetBody').addEventListener('input', e => { if (sheetFn) sheetFn('input', e.target, e); });
 $('sheetBody').addEventListener('keydown', e => { if (e.key === 'Enter' && sheetFn) { e.preventDefault(); sheetFn('enter', e.target, e); } });
