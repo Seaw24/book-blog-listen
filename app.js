@@ -7,7 +7,7 @@ const fmt = s => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s /
 const au = $('au');
 let S = { token: '', repo: 'Seaw24/pdf-listen-data' };
 let cur = null, urls = [], pollT = null, lastSave = 0;
-const APP_VERSION = 7;
+const APP_VERSION = 8;
 
 const msg = (t, keep) => { $('msg').textContent = t || ''; if (t && !keep) setTimeout(() => { if ($('msg').textContent === t) $('msg').textContent = ''; }, 6000); };
 
@@ -156,6 +156,7 @@ async function sync(quiet) {
     const local = Object.fromEntries((await items()).map(i => [i.id, i]));
     let got = 0;
     const gone = [];
+    let failedDl = '';
     for (const [id, f] of Object.entries(failed)) {
       if (local[id] && local[id].status === 'converting') { local[id].status = 'failed'; local[id].error = 'The converter could not read it.'; await DB.put('items', local[id]); }
     }
@@ -163,14 +164,19 @@ async function sync(quiet) {
       const l = local[it.id];
       if (l && l.status === 'ready' && (!it.added || l.added === it.added)) continue;
       if (!l && await DB.get('kv', 'deleted:' + it.id)) { gone.push({ id: it.id, title: it.title, duration: it.duration }); continue; }
-      await download(it, l);
-      got++;
+      try { await download(it, l); got++; }
+      catch (err) {
+        const x = await DB.get('items', it.id);
+        if (x) { x.added = l?.added; x.status = l?.tl ? 'ready' : 'converting'; x.note = 'download stopped, tap to retry'; if (l?.tl) x.tl = l.tl; await DB.put('items', x); }
+        failedDl = err.message; continue;
+      }
       if (cur && cur.id === it.id) { const wasOpen = !$('playView').classList.contains('hide'); cleanup(); if (wasOpen) openItem(it.id); }
     }
     await DB.put('kv', gone, 'gone');
     const waiting = (await items()).filter(i => i.status === 'converting');
     if (waiting.length) await runNote(waiting);
-    if (!quiet || got) msg(got ? `Saved ${got} new audio to this phone. Plays offline now.` : waiting.length ? 'Still converting. I will check again.' : 'All caught up.');
+    if (failedDl) msg(failedDl + ' Tap "Check for new audio" to try again.', true);
+    else if (!quiet || got) msg(got ? `Saved ${got} new audio to this phone. Plays offline now.` : waiting.length ? 'Still converting. I will check again.' : 'All caught up.');
   } catch (err) { if (!quiet) msg(err.message, true); }
   syncing = false;
   renderLib(); schedulePoll();
@@ -190,16 +196,57 @@ async function runNote(waiting) {
   } catch (_) {}
 }
 
+// Read a response body with progress, giving up if no bytes arrive for 30 s.
+async function readWithProgress(resp, total, onPct, ctl) {
+  if (!resp.body || !resp.body.getReader) return await resp.blob();
+  const rd = resp.body.getReader(), parts = [];
+  let got = 0, stall;
+  const arm = () => { clearTimeout(stall); stall = setTimeout(() => ctl.abort(), 30000); };
+  arm();
+  for (;;) {
+    const { done, value } = await rd.read();
+    if (done) break;
+    parts.push(value); got += value.length; arm();
+    if (total) onPct(Math.min(99, Math.round(got / total * 100)));
+  }
+  clearTimeout(stall);
+  return new Blob(parts, { type: resp.headers.get('content-type') || 'application/octet-stream' });
+}
+
+// Big files: GitHub's raw file server (fast CDN, short-lived link from the API),
+// falling back to the API's raw endpoint. Retries up to 3 times.
+async function fetchFile(path, onPct) {
+  if (S.repo === 'demo') { const r = await raw(path); if (!r) throw new Error('Missing ' + path); return await r.blob(); }
+  let last;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const ctl = new AbortController();
+    try {
+      const meta = await gh('contents/' + path);
+      if (meta.status === 404) throw new Error('Missing ' + path);
+      const j = await meta.json();
+      let resp;
+      if (j.download_url) resp = await fetch(j.download_url, { signal: ctl.signal, cache: 'no-store' });
+      if (!resp || !resp.ok) resp = await gh('contents/' + path, { accept: 'application/vnd.github.raw', signal: ctl.signal });
+      if (!resp.ok) throw new Error(`GitHub said ${resp.status}`);
+      return await readWithProgress(resp, j.size, onPct, ctl);
+    } catch (e) { last = e; await new Promise(r => setTimeout(r, 1500)); }
+  }
+  throw new Error('Download kept failing: ' + (last?.message || 'network'));
+}
+
 async function download(it, local) {
   const base = { ...(local || {}), id: it.id, title: it.title, duration: it.duration, files: it.files, figures: it.figures || 0, missing: it.missing_images || 0, added: it.added, uploadedAt: local?.uploadedAt || it.added, status: 'downloading' };
   await DB.put('items', base); renderLib();
+  const blobs = {};
   for (const f of it.files) {
-    msg(`Saving "${it.title}" to this phone (${f})…`, true);
-    const r = await raw(`library/${it.id}/${f}`);
-    if (!r) throw new Error(`Missing ${f} for ${it.title}`);
-    if (f === 'timeline.json') base.tl = await r.json();
-    else await DB.put('files', await r.blob(), it.id + '/' + f);
+    const label = f === 'audio.mp3' ? 'audio' : f === 'timeline.json' ? 'text' : 'diagram';
+    msg(`Saving "${it.title}": ${label}…`, true);
+    const b = await fetchFile(`library/${it.id}/${f}`, p => msg(`Saving "${it.title}": ${label} ${p}%`, true));
+    if (f === 'timeline.json') base.tl = JSON.parse(await b.text());
+    else blobs[f] = b;
   }
+  // write everything only once all files arrived, so a half download never replaces a good copy
+  for (const [f, b] of Object.entries(blobs)) await DB.put('files', b, it.id + '/' + f);
   base.status = 'ready';
   delete base.note;
   await DB.put('items', base);
