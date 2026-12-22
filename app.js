@@ -7,7 +7,7 @@ const fmt = s => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s /
 const au = $('au');
 let S = { token: '', repo: 'Seaw24/pdf-listen-data' };
 let cur = null, urls = [], pollT = null, lastSave = 0;
-const APP_VERSION = 6;
+const APP_VERSION = 7;
 
 const msg = (t, keep) => { $('msg').textContent = t || ''; if (t && !keep) setTimeout(() => { if ($('msg').textContent === t) $('msg').textContent = ''; }, 6000); };
 
@@ -35,7 +35,26 @@ const b64 = buf => { const u = new Uint8Array(buf); let s = ''; for (let i = 0; 
 // ---------- library ----------
 async function items() { return (await DB.all('items')).sort((a, b) => (b.uploadedAt || b.added || '').localeCompare(a.uploadedAt || a.added || '')); }
 
+async function renderGone() {
+  const g = ((await DB.get('kv', 'gone')) || []).filter(x => x && x.id);
+  $('gone').classList.toggle('hide', !g.length);
+  $('goneList').innerHTML = g.map(x => `<li><div class="info"><div class="t">${esc(x.title)}</div><div class="m">${Math.round((x.duration || 0) / 60)} min</div></div><button class="restore" data-restore="${esc(x.id)}">Restore</button></li>`).join('');
+}
+$('goneList').addEventListener('click', async e => {
+  const b = e.target.closest('[data-restore]');
+  if (!b) return;
+  const id = b.dataset.restore;
+  await DB.del('kv', 'deleted:' + id);
+  const g = ((await DB.get('kv', 'gone')) || []).filter(x => x.id !== id);
+  await DB.put('kv', g, 'gone');
+  b.disabled = true; b.textContent = 'Restoring…';
+  msg('Restoring to this phone…', true);
+  while (syncing) await new Promise(r => setTimeout(r, 300));
+  await sync();
+});
+
 async function renderLib() {
+  renderGone();
   const list = await items();
   const pos = {};
   for (const it of list) pos[it.id] = (await DB.get('kv', 'pos:' + it.id)) || {};
@@ -136,17 +155,19 @@ async function sync(quiet) {
     const failed = fr ? await fr.json() : {};
     const local = Object.fromEntries((await items()).map(i => [i.id, i]));
     let got = 0;
+    const gone = [];
     for (const [id, f] of Object.entries(failed)) {
       if (local[id] && local[id].status === 'converting') { local[id].status = 'failed'; local[id].error = 'The converter could not read it.'; await DB.put('items', local[id]); }
     }
     for (const it of idx.items) {
       const l = local[it.id];
       if (l && l.status === 'ready' && (!it.added || l.added === it.added)) continue;
-      if (!l && await DB.get('kv', 'deleted:' + it.id)) continue;
+      if (!l && await DB.get('kv', 'deleted:' + it.id)) { gone.push({ id: it.id, title: it.title, duration: it.duration }); continue; }
       await download(it, l);
       got++;
       if (cur && cur.id === it.id) { const wasOpen = !$('playView').classList.contains('hide'); cleanup(); if (wasOpen) openItem(it.id); }
     }
+    await DB.put('kv', gone, 'gone');
     const waiting = (await items()).filter(i => i.status === 'converting');
     if (waiting.length) await runNote(waiting);
     if (!quiet || got) msg(got ? `Saved ${got} new audio to this phone. Plays offline now.` : waiting.length ? 'Still converting. I will check again.' : 'All caught up.');

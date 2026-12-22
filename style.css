@@ -76,3 +76,5 @@ figcaption,.gap{font-size:15px}
 details{margin:18px 0}
 summary{cursor:pointer;min-height:44px;display:flex;align-items:center}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+.goneH{font-size:16px;margin:28px 0 4px;color:var(--mute)}
+.restore{background:var(--emd);color:#fff;font-weight:700;font-size:14px}
