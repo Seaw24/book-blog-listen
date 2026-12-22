@@ -46,7 +46,7 @@ svg{width:24px;height:24px;fill:currentColor;display:block}
 .restore{background:var(--chip);border-radius:999px;min-height:36px;padding:0 14px;font-size:15px;font-weight:600;color:var(--emd)}
 .empty{margin:40px 24px;text-align:center;color:var(--mute)}
 .empty b{display:block;color:var(--ink);font-size:20px;margin-bottom:6px}
-.fab{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:20;display:inline-flex;align-items:center;gap:6px;min-height:52px;padding:0 20px 0 16px;border-radius:999px;background:var(--em);color:#fff;font-weight:700;box-shadow:0 6px 20px rgba(0,0,0,.25);cursor:pointer}
+.fab{display:none!important;position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:20;display:inline-flex;align-items:center;gap:6px;min-height:52px;padding:0 20px 0 16px;border-radius:999px;background:var(--em);color:#fff;font-weight:700;box-shadow:0 6px 20px rgba(0,0,0,.25);cursor:pointer}
 body.hasMini .fab{bottom:calc(92px + env(safe-area-inset-bottom))}
 
 /* covers: generated from the title */

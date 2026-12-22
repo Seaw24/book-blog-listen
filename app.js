@@ -11,7 +11,7 @@ const fmtLong = s => { const m = Math.round((s || 0) / 60); return m >= 60 ? `${
 const au = $('au');
 let S = { token: '', repo: 'Seaw24/pdf-listen-data' };
 let pollT = null, lastSave = 0;
-const APP_VERSION = 12;
+const APP_VERSION = 13;
 const VOICES = { am_michael: 'Michael', af_heart: 'Heart' };
 const ICON = {
   more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
@@ -186,7 +186,7 @@ async function renderLib() {
   }).join('') + (shelf.startsWith('f:') ? `<li class="book"><button class="restore" data-renamefolder>Rename folder</button>&nbsp;<button class="restore" data-delfolder style="color:#e5484d">Delete folder</button></li>` : '');
   const e = $('empty');
   e.classList.toggle('hide', list.length > 0);
-  e.innerHTML = !books.length ? '<b>No books yet</b>Tap Add PDF to turn one into audio.' :
+  e.innerHTML = !books.length ? '<b>No books yet</b>Send Claude a PDF and it shows up here.' :
     shelf === 'progress' ? '<b>Nothing in progress</b>Books you have started show up here.' :
     shelf === 'finished' ? '<b>Nothing finished yet</b>Books you finish show up here.' :
     shelf.startsWith('f:') ? `<b>${esc(shelf.slice(2))} is empty</b>Tap ⋯ on a book and pick Move to folder.` : '';
