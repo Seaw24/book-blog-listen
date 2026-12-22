@@ -7,7 +7,7 @@ const fmt = s => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s /
 const au = $('au');
 let S = { token: '', repo: 'Seaw24/pdf-listen-data' };
 let cur = null, urls = [], pollT = null, lastSave = 0;
-const APP_VERSION = 8;
+const APP_VERSION = 9;
 
 const msg = (t, keep) => { $('msg').textContent = t || ''; if (t && !keep) setTimeout(() => { if ($('msg').textContent === t) $('msg').textContent = ''; }, 6000); };
 
@@ -33,7 +33,9 @@ const raw = async path => {
 const b64 = buf => { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
 
 // ---------- library ----------
-async function items() { return (await DB.all('items')).sort((a, b) => (b.uploadedAt || b.added || '').localeCompare(a.uploadedAt || a.added || '')); }
+// newest first; parts of one book stay together, part 1 at the top
+const sortKey = i => (i.book ? i.added : (i.uploadedAt || i.added)) || '';
+async function items() { return (await DB.all('items')).sort((a, b) => sortKey(b).localeCompare(sortKey(a)) || (a.part || 0) - (b.part || 0)); }
 
 async function renderGone() {
   const g = ((await DB.get('kv', 'gone')) || []).filter(x => x && x.id);
@@ -160,6 +162,14 @@ async function sync(quiet) {
     for (const [id, f] of Object.entries(failed)) {
       if (local[id] && local[id].status === 'converting') { local[id].status = 'failed'; local[id].error = 'The converter could not read it.'; await DB.put('items', local[id]); }
     }
+    // a book uploaded as one PDF comes back as parts: show progress on its upload row
+    for (const l of Object.values(local)) {
+      if (l.status !== 'converting') continue;
+      const ps = idx.items.filter(x => x.book === l.id);
+      if (!ps.length) continue;
+      if (ps.length >= ps[0].parts) await DB.del('items', l.id);
+      else { l.note = `${ps.length} of ${ps[0].parts} parts ready, keep listening while the rest convert`; l.added = ps[0].added; await DB.put('items', l); }
+    }
     for (const it of idx.items) {
       const l = local[it.id];
       if (l && l.status === 'ready' && (!it.added || l.added === it.added)) continue;
@@ -235,7 +245,7 @@ async function fetchFile(path, onPct) {
 }
 
 async function download(it, local) {
-  const base = { ...(local || {}), id: it.id, title: it.title, duration: it.duration, files: it.files, figures: it.figures || 0, missing: it.missing_images || 0, added: it.added, uploadedAt: local?.uploadedAt || it.added, status: 'downloading' };
+  const base = { ...(local || {}), id: it.id, title: it.title, book: it.book, part: it.part, parts: it.parts, duration: it.duration, files: it.files, figures: it.figures || 0, missing: it.missing_images || 0, added: it.added, uploadedAt: local?.uploadedAt || it.added, status: 'downloading' };
   await DB.put('items', base); renderLib();
   const blobs = {};
   for (const f of it.files) {
