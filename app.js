@@ -11,7 +11,7 @@ const fmtLong = s => { const m = Math.round((s || 0) / 60); return m >= 60 ? `${
 const au = $('au');
 let S = { token: '', repo: 'Seaw24/pdf-listen-data' };
 let pollT = null, lastSave = 0;
-const APP_VERSION = 10;
+const APP_VERSION = 11;
 const VOICES = { am_michael: 'Michael', af_heart: 'Heart' };
 const ICON = {
   more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
@@ -534,10 +534,9 @@ async function openBook(id, open, autoplay) {
   const pos = await getPos(b), meta = await getMeta(id);
   let part = b.parts.find(p => partNo(p) === pos.p) || b.parts[0];
   let t = part === b.parts.find(p => partNo(p) === pos.p) ? pos.t || 0 : 0;
-  if (meta.finished || (b.complete && partNo(part) === partNo(b.parts[b.parts.length - 1]) && t > part.duration - 3)) { part = b.parts[0]; t = 0; if (meta.finished) await setMeta(id, { finished: false }); }
-  await setMeta(id, { last: Date.now() });
-  DB.put('kv', id, 'lastBook');
-  cur = { b, part: null, ch: chaptersOf(b) };
+  if (meta.finished || (b.complete && partNo(part) === partNo(b.parts[b.parts.length - 1]) && t > part.duration - 3)) { part = b.parts[0]; t = 0; }
+  if (open || autoplay) { await setMeta(id, { last: Date.now() }); DB.put('kv', id, 'lastBook'); }
+  cur = { b, part: null, ch: chaptersOf(b), wasFinished: !!meta.finished };
   await loadPart(part, t, autoplay);
   if (open) openNp();
   paintMini();
@@ -616,7 +615,7 @@ au.addEventListener('loadedmetadata', () => {
   paintTime();
   if (+au.dataset.autoplay) { au.dataset.autoplay = 0; au.play().catch(() => {}); }
 });
-au.onplay = () => { paintPlay(); };
+au.onplay = () => { paintPlay(); if (cur?.wasFinished) { cur.wasFinished = false; setMeta(cur.b.id, { finished: false }); } };
 au.onpause = () => { paintPlay(); savePos(); };
 au.onended = async () => {
   savePos();

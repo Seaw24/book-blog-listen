@@ -44,38 +44,6 @@
    "figures": 1,
    "missing_images": 0,
    "added": "2026-12-22T03:00:00Z"
-  },
-  {
-   "id": "gap-test-p01",
-   "title": "Gap test \u00b7 Part 1 of 3: Lecture 7: Hash tables",
-   "duration": 38.4,
-   "files": [
-    "audio.mp3",
-    "timeline.json",
-    "fig-01.png"
-   ],
-   "book": "gap-test",
-   "part": 1,
-   "parts": 3,
-   "figures": 1,
-   "missing_images": 0,
-   "added": "2026-12-22T03:30:00Z"
-  },
-  {
-   "id": "gap-test-p03",
-   "title": "Gap test \u00b7 Part 3 of 3: Lecture 7: Hash tables",
-   "duration": 38.4,
-   "files": [
-    "audio.mp3",
-    "timeline.json",
-    "fig-01.png"
-   ],
-   "book": "gap-test",
-   "part": 3,
-   "parts": 3,
-   "figures": 1,
-   "missing_images": 0,
-   "added": "2026-12-22T03:30:00Z"
   }
  ]
 }
