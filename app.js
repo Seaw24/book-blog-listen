@@ -1,13 +1,30 @@
-// Listen: PDF -> audio library. Upload goes to a private GitHub repo where an
-// Actions job converts it; finished audio is pulled onto the phone and plays offline.
+// Listen: PDF -> audiobook library. Upload goes to a private GitHub repo where an
+// Actions job converts it (long books in parallel parts); the parts are pulled onto
+// the phone and play as one book, offline.
+// Library, folders, Now Playing, chapters and sleep timer follow BookPlayer's design
+// (our own code). Read-along ideas from OpenReader (MIT, Richard Roberson).
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = s => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = String(s % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`; };
+const fmtLong = s => { const m = Math.round((s || 0) / 60); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${Math.max(1, m)} min`; };
 const au = $('au');
 let S = { token: '', repo: 'Seaw24/pdf-listen-data' };
-let cur = null, urls = [], pollT = null, lastSave = 0;
-const APP_VERSION = 9;
+let pollT = null, lastSave = 0;
+const APP_VERSION = 10;
+const VOICES = { am_michael: 'Michael', af_heart: 'Heart' };
+const ICON = {
+  more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
+  play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>',
+  folder: '<svg viewBox="0 0 24 24"><path d="M10 4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6zM19 4h-3.5l-1-1h-5l-1 1H5v2h14z"/></svg>',
+  done: '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-2 15l-5-5 1.4-1.4 3.6 3.6 7.6-7.6L19 8z"/></svg>',
+  restart: '<svg viewBox="0 0 24 24"><path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/></svg>',
+  text: '<svg viewBox="0 0 24 24"><path d="M5 4v3h5.5v12h3V7H19V4z"/></svg>',
+};
 
 const msg = (t, keep) => { $('msg').textContent = t || ''; if (t && !keep) setTimeout(() => { if ($('msg').textContent === t) $('msg').textContent = ''; }, 6000); };
 
@@ -32,91 +49,315 @@ const raw = async path => {
 };
 const b64 = buf => { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
 
+// ---------- books ----------
+// A long PDF comes back as parts (book = upload id). Everything here works on books.
+const bookKey = it => it.book || it.id;
+const bookTitle = t => String(t || '').split(' · Part ')[0];
+const playable = it => !!it.tl && it.status !== 'failed';
+
+async function loadBooks() {
+  const map = new Map();
+  for (const it of await DB.all('items')) {
+    const k = bookKey(it);
+    let b = map.get(k);
+    if (!b) map.set(k, b = { id: k, title: '', parts: [], items: [], ph: null, total: 1 });
+    b.items.push(it);
+    if (playable(it)) b.parts.push(it);
+    else if (it.id === k && !it.part) b.ph = it;
+  }
+  const out = [];
+  for (const b of map.values()) {
+    b.parts.sort((x, y) => (x.part || 1) - (y.part || 1));
+    const first = b.parts[0] || b.items[0];
+    b.title = bookTitle(b.ph?.title || first.title);
+    b.total = Math.max(1, ...b.items.map(i => i.parts || 1), b.parts.length);
+    b.known = b.parts.reduce((s, p) => s + (p.duration || 0), 0);
+    b.avg = b.parts.length ? b.known / b.parts.length : 0;
+    b.est = b.known + b.avg * (b.total - b.parts.length);
+    b.complete = b.parts.length >= b.total;
+    b.saving = b.items.filter(i => i.status === 'downloading');
+    b.status = b.parts.length ? 'ready' : b.ph?.status || (b.saving.length ? 'downloading' : 'converting');
+    b.added = b.items.map(i => i.uploadedAt || i.added || '').filter(Boolean).sort()[0] || '';
+    b.voice = b.parts[0]?.tl?.voice;
+    b.figures = b.parts.reduce((s, p) => s + (p.figures || 0), 0);
+    b.missing = b.parts.reduce((s, p) => s + (p.missing || 0), 0);
+    out.push(b);
+  }
+  return out;
+}
+const getBook = async id => (await loadBooks()).find(b => b.id === id);
+const partNo = p => p.part || 1;
+// seconds before part number n starts (missing parts counted at the average length)
+function offsetOf(b, n) {
+  let s = 0;
+  for (let k = 1; k < n; k++) { const p = b.parts.find(x => partNo(x) === k); s += p ? p.duration : b.avg; }
+  return s;
+}
+function locate(b, abs) {
+  for (let k = 1; k <= b.total; k++) {
+    const p = b.parts.find(x => partNo(x) === k);
+    const d = p ? p.duration : b.avg, o = offsetOf(b, k);
+    if (abs < o + d || k === b.total) return { n: k, part: p, t: Math.max(0, abs - o) };
+  }
+}
+async function getPos(b) {
+  let p = await DB.get('kv', 'bpos:' + b.id);
+  if (p) return p;
+  // older versions saved a spot per part
+  let best = null;
+  for (const it of b.parts) { const q = await DB.get('kv', 'pos:' + it.id); if (q && (!best || (q.at || 0) > (best.at || 0))) best = { p: partNo(it), t: q.t, at: q.at }; }
+  return best || { p: partNo(b.parts[0] || {}), t: 0 };
+}
+const getMeta = async id => (await DB.get('kv', 'bmeta:' + id)) || {};
+const setMeta = async (id, patch) => { const m = { ...(await getMeta(id)), ...patch }; await DB.put('kv', m, 'bmeta:' + id); return m; };
+const getFolders = async () => (await DB.get('kv', 'folders')) || [];
+function progressOf(b, pos, meta) {
+  if (!b.parts.length) return 0;
+  if (meta.finished) return 100;
+  const a = offsetOf(b, pos.p || 1) + (pos.t || 0);
+  return b.est ? Math.min(100, Math.round(a / b.est * 100)) : 0;
+}
+
+function chaptersOf(b) {
+  const ch = [];
+  for (let k = 1; k <= b.total; k++) {
+    const p = b.parts.find(x => partNo(x) === k), o = offsetOf(b, k);
+    if (!p) { ch.push({ title: `Part ${k}`, n: k, t: 0, abs: o, missing: true }); continue; }
+    const hs = (p.tl.segments || []).filter(s => s.type === 'heading' && (s.text || '').trim()).map(s => ({ title: s.text.trim(), n: k, t: s.start, abs: o + s.start }));
+    if (!hs.length || hs[0].t > 90) hs.unshift({ title: b.total > 1 ? `Part ${k}` : 'Beginning', n: k, t: 0, abs: o });
+    else { hs[0].t = 0; hs[0].abs = o; }
+    ch.push(...hs);
+  }
+  return ch;
+}
+
+// covers: a color from the title, BookPlayer-style tile
+function hue(s) { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; }
+const coverStyle = t => { const h = hue(t); return `background:linear-gradient(145deg,hsl(${h} 55% 46%),hsl(${(h + 50) % 360} 60% 28%))`; };
+const coverHtml = (t, cls) => `<div class="cover ${cls}" style="${coverStyle(t)}" aria-hidden="true"><span>${esc(t)}</span></div>`;
+const artCache = {};
+function artwork(t) {
+  if (artCache[t]) return artCache[t];
+  try {
+    const c = document.createElement('canvas'); c.width = c.height = 512;
+    const x = c.getContext('2d'), h = hue(t), g = x.createLinearGradient(0, 0, 512, 512);
+    g.addColorStop(0, `hsl(${h},55%,46%)`); g.addColorStop(1, `hsl(${(h + 50) % 360},60%,28%)`);
+    x.fillStyle = g; x.fillRect(0, 0, 512, 512);
+    x.fillStyle = '#fff'; x.font = 'bold 44px -apple-system,Helvetica,sans-serif';
+    const words = t.split(/\s+/), lines = []; let line = '';
+    for (const w of words) { const tryL = line ? line + ' ' + w : w; if (x.measureText(tryL).width > 440 && line) { lines.push(line); line = w; } else line = tryL; }
+    if (line) lines.push(line);
+    lines.slice(0, 6).forEach((l, i) => x.fillText(l, 36, 512 - 40 - (Math.min(6, lines.length) - 1 - i) * 54));
+    return (artCache[t] = c.toDataURL('image/png'));
+  } catch (_) { return 'icons/icon-512.png'; }
+}
+
 // ---------- library ----------
-// newest first; parts of one book stay together, part 1 at the top
-const sortKey = i => (i.book ? i.added : (i.uploadedAt || i.added)) || '';
-async function items() { return (await DB.all('items')).sort((a, b) => sortKey(b).localeCompare(sortKey(a)) || (a.part || 0) - (b.part || 0)); }
+let shelf = 'all';
+const SHELF_NAME = { all: 'All', progress: 'In progress', finished: 'Finished' };
+
+async function renderLib() {
+  renderGone();
+  const books = await loadBooks(), folders = await getFolders();
+  const rows = [];
+  for (const b of books) { const pos = await getPos(b), meta = await getMeta(b.id); rows.push({ b, pos, meta, pct: progressOf(b, pos, meta) }); }
+  const isFin = r => r.meta.finished || r.pct >= 99;
+  const inShelf = (r, s) => s === 'all' ? true : s === 'progress' ? (r.pct > 0 && !isFin(r)) : s === 'finished' ? isFin(r) : r.meta.folder === s.slice(2);
+  if (shelf.startsWith('f:') && !folders.includes(shelf.slice(2))) shelf = 'all';
+  const count = s => rows.filter(r => inShelf(r, s)).length;
+  $('shelves').innerHTML = ['all', 'progress', 'finished', ...folders.map(f => 'f:' + f)].map(s =>
+    `<button class="shelf${s === shelf ? ' on' : ''}" role="tab" aria-selected="${s === shelf}" data-shelf="${esc(s)}">${s.startsWith('f:') ? esc(s.slice(2)) : SHELF_NAME[s]} <span class="n">${count(s)}</span></button>`).join('') +
+    `<button class="shelf add" data-newfolder>${ICON.plus.replace('<svg', '<svg style="width:18px;height:18px"')}New folder</button>`;
+  const list = rows.filter(r => inShelf(r, shelf)).sort((x, y) => (y.meta.last || 0) - (x.meta.last || 0) || y.b.added.localeCompare(x.b.added));
+  $('books').innerHTML = list.map(({ b, meta, pct }) => {
+    let m;
+    if (b.status === 'ready') {
+      const fin = meta.finished || pct >= 99;
+      m = `${b.complete ? '' : 'about '}${fmtLong(b.est)} · ${fin ? '<span class="done">Finished</span>' : pct ? pct + '%' : 'Not started'}`;
+      if (!b.complete) m += ` · ${b.parts.length} of ${b.total} parts ready`;
+      if (b.saving.length) m += ' · saving to phone…';
+      if (meta.folder && shelf !== 'f:' + meta.folder) m += ` · ${esc(meta.folder)}`;
+    } else if (b.status === 'failed') m = `<span class="badge">Failed</span>${esc(b.ph?.error || '')}`;
+    else if (b.status === 'downloading') m = '<span class="badge">Saving to phone…</span>';
+    else m = `<span class="badge">Converting</span>${esc(b.ph?.note || '')}`;
+    const bar = b.status === 'ready' ? `<div class="bar"><i style="width:${meta.finished ? 100 : pct}%"></i></div>` : '';
+    return `<li class="book" data-id="${esc(b.id)}"><button class="tap" data-open="${esc(b.id)}">${coverHtml(b.title, 'sm')}<div class="info"><div class="t">${esc(b.title)}</div><div class="m">${m}</div>${bar}</div></button>` +
+      `<button class="iconBtn more" data-more="${esc(b.id)}" aria-label="Options for ${esc(b.title)}">${ICON.more}</button></li>`;
+  }).join('') + (shelf.startsWith('f:') ? `<li class="book"><button class="restore" data-renamefolder>Rename folder</button>&nbsp;<button class="restore" data-delfolder style="color:#e5484d">Delete folder</button></li>` : '');
+  const e = $('empty');
+  e.classList.toggle('hide', list.length > 0);
+  e.innerHTML = !books.length ? '<b>No books yet</b>Tap Add PDF to turn one into audio.' :
+    shelf === 'progress' ? '<b>Nothing in progress</b>Books you have started show up here.' :
+    shelf === 'finished' ? '<b>Nothing finished yet</b>Books you finish show up here.' :
+    shelf.startsWith('f:') ? `<b>${esc(shelf.slice(2))} is empty</b>Tap ⋯ on a book and pick Move to folder.` : '';
+  paintMini();
+}
+
+$('shelves').addEventListener('click', async e => {
+  const s = e.target.closest('[data-shelf]');
+  if (s) { shelf = s.dataset.shelf; DB.put('kv', shelf, 'shelf'); return renderLib(); }
+  if (e.target.closest('[data-newfolder]')) newFolderSheet();
+});
+$('books').addEventListener('click', async e => {
+  const mo = e.target.closest('[data-more]');
+  if (mo) return bookSheet(mo.dataset.more);
+  if (e.target.closest('[data-renamefolder]')) return renameFolderSheet(shelf.slice(2));
+  if (e.target.closest('[data-delfolder]')) return delFolderSheet(shelf.slice(2));
+  const op = e.target.closest('[data-open]');
+  if (!op) return;
+  const b = await getBook(op.dataset.open);
+  if (!b) return;
+  if (b.parts.length) openBook(b.id, true);
+  else if (b.status === 'failed') msg('That PDF failed to convert. Delete it and try again.');
+  else sync();
+});
 
 async function renderGone() {
   const g = ((await DB.get('kv', 'gone')) || []).filter(x => x && x.id);
-  $('gone').classList.toggle('hide', !g.length);
-  $('goneList').innerHTML = g.map(x => `<li><div class="info"><div class="t">${esc(x.title)}</div><div class="m">${Math.round((x.duration || 0) / 60)} min</div></div><button class="restore" data-restore="${esc(x.id)}">Restore</button></li>`).join('');
+  const by = new Map();
+  for (const x of g) { const k = x.book || x.id; if (!by.has(k)) by.set(k, { id: k, title: bookTitle(x.title), duration: 0, n: 0 }); const y = by.get(k); y.duration += x.duration || 0; y.n++; }
+  $('gone').classList.toggle('hide', !by.size);
+  $('goneList').innerHTML = [...by.values()].map(x => `<li class="book"><div class="tap">${coverHtml(x.title, 'sm')}<div class="info"><div class="t">${esc(x.title)}</div><div class="m">${fmtLong(x.duration)}${x.n > 1 ? ` · ${x.n} parts` : ''}</div></div></div><button class="restore" data-restore="${esc(x.id)}">Restore</button></li>`).join('');
 }
 $('goneList').addEventListener('click', async e => {
   const b = e.target.closest('[data-restore]');
   if (!b) return;
   const id = b.dataset.restore;
+  const g = (await DB.get('kv', 'gone')) || [];
+  for (const x of g.filter(x => (x.book || x.id) === id)) await DB.del('kv', 'deleted:' + x.id);
   await DB.del('kv', 'deleted:' + id);
-  const g = ((await DB.get('kv', 'gone')) || []).filter(x => x.id !== id);
-  await DB.put('kv', g, 'gone');
+  await DB.put('kv', g.filter(x => (x.book || x.id) !== id), 'gone');
   b.disabled = true; b.textContent = 'Restoring…';
   msg('Restoring to this phone…', true);
   while (syncing) await new Promise(r => setTimeout(r, 300));
   await sync();
 });
 
-async function renderLib() {
-  renderGone();
-  const list = await items();
-  const pos = {};
-  for (const it of list) pos[it.id] = (await DB.get('kv', 'pos:' + it.id)) || {};
-  $('empty').classList.toggle('hide', list.length > 0);
-  $('lib').innerHTML = list.map(it => {
-    let meta, pct = 0;
-    if (it.status === 'ready') {
-      pct = it.duration ? Math.min(100, Math.round((pos[it.id].t || 0) / it.duration * 100)) : 0;
-      const vn = { am_michael: 'Michael', af_heart: 'Heart' }[it.tl?.voice] || it.tl?.voice || '';
-      meta = `${Math.round(it.duration / 60)} min${vn ? ' · ' + esc(vn) + ' voice' : ''} · ${pct >= 98 ? 'finished' : pct ? pct + '% listened' : 'not started'}` +
-        (it.figures ? ` · ${it.figures} diagram${it.figures > 1 ? 's' : ''}` : '') +
-        (it.missing ? ` · ${it.missing} image${it.missing > 1 ? 's' : ''} missing from PDF` : '');
-    } else if (it.status === 'failed') meta = `<span class="badge">Failed</span> ${esc(it.error || '')}`;
-    else if (it.status === 'downloading') meta = '<span class="badge">Saving to phone…</span>';
-    else meta = `<span class="badge">Converting…</span> ${esc(it.note || '')}`;
-    return `<li data-id="${esc(it.id)}"><div class="info"><div class="t">${esc(it.title)}</div><div class="m">${meta}</div>` +
-      (it.status === 'ready' ? `<div class="prog"><i style="width:${pct}%"></i></div>` : '') +
-      `</div><button class="del" data-del="${esc(it.id)}" aria-label="Delete ${esc(it.title)}">Delete</button></li>`;
-  }).join('');
+// ---------- sheets ----------
+let sheetFn = null;
+function openSheet(html, fn) {
+  $('sheetBody').innerHTML = html; sheetFn = fn;
+  $('scrim').classList.remove('hide'); $('sheet').classList.remove('hide');
+  const inp = $('sheetBody').querySelector('input[type=text]'); if (inp) setTimeout(() => inp.focus(), 50);
+}
+function closeSheet() { $('scrim').classList.add('hide'); $('sheet').classList.add('hide'); $('sheetBody').innerHTML = ''; sheetFn = null; }
+$('scrim').onclick = closeSheet;
+$('sheetBody').addEventListener('click', e => { const t = e.target.closest('[data-a]'); if (t && sheetFn) sheetFn(t.dataset.a, t, e); });
+$('sheetBody').addEventListener('input', e => { if (sheetFn) sheetFn('input', e.target, e); });
+$('sheetBody').addEventListener('keydown', e => { if (e.key === 'Enter' && sheetFn) { e.preventDefault(); sheetFn('enter', e.target, e); } });
+
+async function bookSheet(id) {
+  const b = await getBook(id); if (!b) return;
+  const meta = await getMeta(id), pos = await getPos(b), pct = progressOf(b, pos, meta);
+  const fin = meta.finished || pct >= 99, inNp = !$('npView').classList.contains('hide');
+  openSheet(`<h3>${esc(b.title)}</h3><p class="hint">${b.parts.length ? `${b.complete ? '' : 'about '}${fmtLong(b.est)}` : 'Not ready yet'}${b.total > 1 ? ` · ${b.parts.length} of ${b.total} parts on this phone` : ''}${b.voice ? ` · ${esc(VOICES[b.voice] || b.voice)} voice` : ''}${b.figures ? ` · ${b.figures} diagram${b.figures > 1 ? 's' : ''}` : ''}</p>` +
+    `<button class="row" data-a="move">${ICON.folder}<span class="l">Move to folder</span><span class="r">${esc(meta.folder || 'None')}</span></button>` +
+    (b.parts.length ? `<button class="row" data-a="fin">${ICON.done}<span class="l">${fin ? 'Mark as not finished' : 'Mark as finished'}</span></button>` +
+      `<button class="row" data-a="restart">${ICON.restart}<span class="l">Start over</span></button>` : '') +
+    (inNp ? `<div class="row">${ICON.text}<span class="l">Text size</span><span class="r"><button class="restore" data-a="fs-">A−</button> <button class="restore" data-a="fs+">A+</button></span></div>` : '') +
+    `<div class="sep"></div><button class="row danger" data-a="del">${ICON.trash}<span class="l">Delete from this phone</span></button>`,
+  async a => {
+    if (a === 'move') return folderPick(id);
+    if (a === 'fin') { await setMeta(id, { finished: !fin }); if (fin && pct >= 99) await DB.put('kv', { p: partNo(b.parts[0]), t: 0, at: Date.now() }, 'bpos:' + id); closeSheet(); renderLib(); }
+    if (a === 'restart') { await setMeta(id, { finished: false }); await DB.put('kv', { p: partNo(b.parts[0]), t: 0, at: Date.now() }, 'bpos:' + id); closeSheet(); if (cur && cur.b.id === id) seekAbs(0); renderLib(); }
+    if (a === 'fs-') setFs(fs - 2);
+    if (a === 'fs+') setFs(fs + 2);
+    if (a === 'del') delSheet(id);
+  });
 }
 
-$('lib').addEventListener('click', async e => {
-  const d = e.target.closest('[data-del]');
-  if (d) return remove(d.dataset.del);
-  const li = e.target.closest('li');
-  if (!li) return;
-  const it = await DB.get('items', li.dataset.id);
-  if (it && it.status === 'ready') openItem(it.id);
-  else if (it && it.status === 'failed') msg('That PDF failed to convert. Delete it and try again.');
-  else sync();
-});
-
-async function remove(id) {
-  const it = await DB.get('items', id);
-  if (!it || !confirm(`Delete "${it.title}" from this phone?`)) return;
-  const remote = it.status === 'ready' && S.token && navigator.onLine && confirm('Also delete it from GitHub? (Cancel keeps a copy there.)');
-  for (const f of it.files || []) await DB.del('files', id + '/' + f);
-  await DB.del('items', id);
-  await DB.del('kv', 'pos:' + id);
-  await DB.put('kv', true, 'deleted:' + id);
-  renderLib();
-  if (remote) deleteRemote(it).then(() => msg('Deleted from GitHub too.')).catch(err => msg('Deleted here. GitHub copy stayed: ' + err.message, true));
+async function folderPick(id) {
+  const folders = await getFolders(), meta = await getMeta(id);
+  openSheet(`<h3>Move to folder</h3>` +
+    `<button class="row${!meta.folder ? ' on' : ''}" data-a="f:">${!meta.folder ? ICON.check : '<svg></svg>'}<span class="l">No folder</span></button>` +
+    folders.map(f => `<button class="row${meta.folder === f ? ' on' : ''}" data-a="f:${esc(f)}">${meta.folder === f ? ICON.check : ICON.folder}<span class="l">${esc(f)}</span></button>`).join('') +
+    `<div class="sep"></div><button class="row" data-a="new">${ICON.plus}<span class="l">New folder</span></button>`,
+  async (a, t) => {
+    if (a === 'new') return newFolderSheet(id);
+    if (a.startsWith('f:')) { await setMeta(id, { folder: a.slice(2) || null }); closeSheet(); msg(a.slice(2) ? `Moved to ${a.slice(2)}.` : 'Removed from its folder.'); renderLib(); }
+  });
 }
 
-async function deleteRemote(it) {
-  for (const f of it.files) {
+function nameSheet(title, val, btn, done) {
+  openSheet(`<h3>${esc(title)}</h3><input type="text" id="fname" maxlength="40" placeholder="Like Self-help or Technology" value="${esc(val)}" autocomplete="off"><div class="btns"><button data-a="cancel">Cancel</button><button class="primary" data-a="ok">${esc(btn)}</button></div>`,
+    async a => {
+      if (a === 'cancel') return closeSheet();
+      if (a !== 'ok' && a !== 'enter') return;
+      const name = $('fname').value.trim().replace(/\s+/g, ' ');
+      if (!name) return;
+      await done(name);
+    });
+}
+function newFolderSheet(moveId) {
+  nameSheet('New folder', '', 'Create', async name => {
+    const f = await getFolders();
+    if (!f.includes(name)) { f.push(name); await DB.put('kv', f, 'folders'); }
+    if (moveId) { await setMeta(moveId, { folder: name }); msg(`Moved to ${name}.`); }
+    else shelf = 'f:' + name;
+    closeSheet(); renderLib();
+  });
+}
+function renameFolderSheet(old) {
+  nameSheet('Rename folder', old, 'Rename', async name => {
+    const f = (await getFolders()).map(x => x === old ? name : x);
+    await DB.put('kv', [...new Set(f)], 'folders');
+    for (const b of await loadBooks()) { const m = await getMeta(b.id); if (m.folder === old) await setMeta(b.id, { folder: name }); }
+    shelf = 'f:' + name; closeSheet(); renderLib();
+  });
+}
+function delFolderSheet(name) {
+  openSheet(`<h3>Delete the folder ${esc(name)}?</h3><p class="hint">The books in it stay in your library, just without a folder.</p><div class="btns"><button data-a="cancel">Cancel</button><button class="primary" data-a="ok" style="background:#e5484d">Delete folder</button></div>`,
+    async a => {
+      if (a === 'cancel') return closeSheet();
+      if (a !== 'ok') return;
+      await DB.put('kv', (await getFolders()).filter(x => x !== name), 'folders');
+      for (const b of await loadBooks()) { const m = await getMeta(b.id); if (m.folder === name) await setMeta(b.id, { folder: null }); }
+      shelf = 'all'; closeSheet(); renderLib();
+    });
+}
+
+async function delSheet(id) {
+  const b = await getBook(id); if (!b) return;
+  const canRemote = b.parts.length && S.token && S.repo !== 'demo' && navigator.onLine;
+  openSheet(`<h3>Delete ${esc(b.title)}?</h3><p class="hint">It leaves this phone. A copy stays on GitHub, so you can restore it from the bottom of the library.</p>` +
+    `<button class="row danger" data-a="here">${ICON.trash}<span class="l">Delete from this phone</span></button>` +
+    (canRemote ? `<button class="row danger" data-a="both">${ICON.trash}<span class="l">Delete here and on GitHub</span></button>` : '') +
+    `<div class="sep"></div><button class="row" data-a="cancel"><svg></svg><span class="l">Cancel</span></button>`,
+  async a => {
+    if (a === 'cancel') return closeSheet();
+    if (a !== 'here' && a !== 'both') return;
+    closeSheet();
+    if (cur && cur.b.id === id) { if (!$('npView').classList.contains('hide')) history.back(); unload(); }
+    for (const it of b.items) {
+      for (const f of it.files || []) await DB.del('files', it.id + '/' + f);
+      await DB.del('items', it.id); await DB.del('kv', 'pos:' + it.id);
+      await DB.put('kv', true, 'deleted:' + it.id);
+    }
+    await DB.put('kv', true, 'deleted:' + id);
+    await DB.del('kv', 'bpos:' + id);
+    if ((await DB.get('kv', 'lastBook')) === id) await DB.del('kv', 'lastBook');
+    renderLib();
+    if (a === 'both') deleteRemote(b.parts).then(() => msg('Deleted from GitHub too.')).catch(err => msg('Deleted here. GitHub copy stayed: ' + err.message, true));
+    else msg('Deleted from this phone.');
+  });
+}
+
+async function deleteRemote(parts) {
+  const ids = new Set(parts.map(p => p.id));
+  for (const it of parts) for (const f of it.files) {
     const r = await gh(`contents/library/${it.id}/${f}`);
     if (!r.ok) continue;
     const { sha } = await r.json();
     await gh(`contents/library/${it.id}/${f}`, { method: 'DELETE', body: JSON.stringify({ message: `delete ${it.id}/${f}`, sha }) });
   }
-  for (let k = 0; k < 3; k++) {
+  for (let k = 0; k < 4; k++) {
     const r = await gh('contents/library/index.json');
     if (!r.ok) return;
     const j = await r.json();
     const idx = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(j.content.replace(/\n/g, '')), c => c.charCodeAt(0))));
-    idx.items = idx.items.filter(x => x.id !== it.id);
-    const body = JSON.stringify({ message: `remove ${it.id} from index`, sha: j.sha, content: b64(new TextEncoder().encode(JSON.stringify(idx, null, 1))) });
-    const p = await gh('contents/library/index.json', { method: 'PUT', body });
-    if (p.ok) return;
+    idx.items = idx.items.filter(x => !ids.has(x.id));
+    const body = JSON.stringify({ message: `remove ${[...ids].length} item(s) from index`, sha: j.sha, content: b64(new TextEncoder().encode(JSON.stringify(idx, null, 1))) });
+    if ((await gh('contents/library/index.json', { method: 'PUT', body })).ok) return;
   }
 }
 
@@ -124,7 +365,7 @@ async function deleteRemote(it) {
 $('file').addEventListener('change', async e => {
   const files = [...e.target.files];
   e.target.value = '';
-  if (!S.token) { msg('Add your GitHub token in Settings first.', true); return show('set'); }
+  if (!S.token) { msg('Add your GitHub token in Settings first.', true); return showSet(); }
   try { navigator.storage?.persist?.(); } catch (_) {}
   for (const f of files) {
     const base = f.name.replace(/\.pdf$/i, '');
@@ -137,7 +378,8 @@ $('file').addEventListener('change', async e => {
       const r = await gh(`contents/inbox/${id}.pdf`, { method: 'PUT', body: JSON.stringify({ message: `upload ${f.name}`, content }) });
       if (!r.ok) throw new Error(`GitHub said ${r.status}`);
       await DB.put('items', { id, title: base, status: 'converting', uploadedAt: new Date().toISOString() });
-      msg(`Uploaded. Converting now. You can lock your phone; open the app later to save it for offline.`, true);
+      if (shelf.startsWith('f:')) await setMeta(id, { folder: shelf.slice(2) });
+      msg('Uploaded. Converting now. Long books come in parts, and part 1 plays first while the rest finish.', true);
     } catch (err) { msg('Upload failed: ' + err.message, true); }
   }
   renderLib(); schedulePoll();
@@ -153,40 +395,41 @@ async function sync(quiet) {
   try {
     const r = await raw('library/index.json');
     const idx = r ? await r.json() : { items: [] };
+    idx.items.sort((x, y) => bookKey(x).localeCompare(bookKey(y)) || (x.part || 0) - (y.part || 0));
+    // the book you are listening to comes first
+    if (cur) idx.items.sort((x, y) => (bookKey(y) === cur.b.id) - (bookKey(x) === cur.b.id));
     const fr = await raw('library/failed.json');
     const failed = fr ? await fr.json() : {};
-    const local = Object.fromEntries((await items()).map(i => [i.id, i]));
-    let got = 0;
+    const local = Object.fromEntries((await DB.all('items')).map(i => [i.id, i]));
+    let got = 0, failedDl = '';
     const gone = [];
-    let failedDl = '';
-    for (const [id, f] of Object.entries(failed)) {
+    for (const id of Object.keys(failed)) {
       if (local[id] && local[id].status === 'converting') { local[id].status = 'failed'; local[id].error = 'The converter could not read it.'; await DB.put('items', local[id]); }
     }
-    // a book uploaded as one PDF comes back as parts: show progress on its upload row
     for (const l of Object.values(local)) {
-      if (l.status !== 'converting') continue;
+      if (l.status !== 'converting' || l.part) continue;
       const ps = idx.items.filter(x => x.book === l.id);
       if (!ps.length) continue;
       if (ps.length >= ps[0].parts) await DB.del('items', l.id);
-      else { l.note = `${ps.length} of ${ps[0].parts} parts ready, keep listening while the rest convert`; l.added = ps[0].added; await DB.put('items', l); }
+      else { l.note = `${ps.length} of ${ps[0].parts} parts ready`; await DB.put('items', l); }
     }
     for (const it of idx.items) {
       const l = local[it.id];
       if (l && l.status === 'ready' && (!it.added || l.added === it.added)) continue;
-      if (!l && await DB.get('kv', 'deleted:' + it.id)) { gone.push({ id: it.id, title: it.title, duration: it.duration }); continue; }
+      if (!l && (await DB.get('kv', 'deleted:' + it.id) || (it.book && await DB.get('kv', 'deleted:' + it.book)))) { gone.push({ id: it.id, book: it.book, title: it.title, duration: it.duration }); continue; }
       try { await download(it, l); got++; }
       catch (err) {
         const x = await DB.get('items', it.id);
         if (x) { x.added = l?.added; x.status = l?.tl ? 'ready' : 'converting'; x.note = 'download stopped, tap to retry'; if (l?.tl) x.tl = l.tl; await DB.put('items', x); }
         failedDl = err.message; continue;
       }
-      if (cur && cur.id === it.id) { const wasOpen = !$('playView').classList.contains('hide'); cleanup(); if (wasOpen) openItem(it.id); }
+      if (cur && bookKey(it) === cur.b.id) await refreshCur(it.id);
     }
     await DB.put('kv', gone, 'gone');
-    const waiting = (await items()).filter(i => i.status === 'converting');
+    const waiting = (await DB.all('items')).filter(i => i.status === 'converting');
     if (waiting.length) await runNote(waiting);
-    if (failedDl) msg(failedDl + ' Tap "Check for new audio" to try again.', true);
-    else if (!quiet || got) msg(got ? `Saved ${got} new audio to this phone. Plays offline now.` : waiting.length ? 'Still converting. I will check again.' : 'All caught up.');
+    if (failedDl) msg(failedDl + ' Tap the refresh button to try again.', true);
+    else if (!quiet || got) msg(got ? `Saved ${got} new part${got > 1 ? 's' : ''} to this phone. Plays offline now.` : waiting.length ? 'Still converting. I will check again.' : 'All caught up.');
   } catch (err) { if (!quiet) msg(err.message, true); }
   syncing = false;
   renderLib(); schedulePoll();
@@ -200,9 +443,9 @@ async function runNote(waiting) {
     const run = (await r.json()).workflow_runs?.[0];
     if (!run) return;
     const mins = Math.max(0, Math.round((Date.now() - new Date(run.run_started_at || run.created_at)) / 60000));
-    const note = run.status === 'completed' ? (run.conclusion === 'success' ? 'finishing up' : 'converter hit an error, retrying won\u2019t help; delete and re-upload') :
-      run.status === 'queued' ? 'waiting for a GitHub runner' : `running for ${mins} min`;
-    for (const w of waiting) { w.note = note; await DB.put('items', w); }
+    const note = run.status === 'completed' ? (run.conclusion === 'success' ? 'finishing up' : 'the converter hit an error; delete it and upload again') :
+      run.status === 'queued' ? 'waiting for a GitHub computer' : `converting for ${mins} min`;
+    for (const w of waiting) { w.note = /parts ready/.test(w.note || '') ? w.note.replace(/ · .*/, '') + ' · ' + note : note; await DB.put('items', w); }
   } catch (_) {}
 }
 
@@ -223,8 +466,7 @@ async function readWithProgress(resp, total, onPct, ctl) {
   return new Blob(parts, { type: resp.headers.get('content-type') || 'application/octet-stream' });
 }
 
-// Big files: GitHub's raw file server (fast CDN, short-lived link from the API),
-// falling back to the API's raw endpoint. Retries up to 3 times.
+// Big files come from GitHub's raw file server (fast), falling back to the API. 3 tries.
 async function fetchFile(path, onPct) {
   if (S.repo === 'demo') { const r = await raw(path); if (!r) throw new Error('Missing ' + path); return await r.blob(); }
   let last;
@@ -247,177 +489,366 @@ async function fetchFile(path, onPct) {
 async function download(it, local) {
   const base = { ...(local || {}), id: it.id, title: it.title, book: it.book, part: it.part, parts: it.parts, duration: it.duration, files: it.files, figures: it.figures || 0, missing: it.missing_images || 0, added: it.added, uploadedAt: local?.uploadedAt || it.added, status: 'downloading' };
   await DB.put('items', base); renderLib();
-  const blobs = {};
+  const blobs = {}, name = bookTitle(it.title) + (it.parts > 1 ? `, part ${it.part}` : '');
+  let tl = null;
   for (const f of it.files) {
     const label = f === 'audio.mp3' ? 'audio' : f === 'timeline.json' ? 'text' : 'diagram';
-    msg(`Saving "${it.title}": ${label}…`, true);
-    const b = await fetchFile(`library/${it.id}/${f}`, p => msg(`Saving "${it.title}": ${label} ${p}%`, true));
-    if (f === 'timeline.json') base.tl = JSON.parse(await b.text());
+    msg(`Saving ${name}: ${label}…`, true);
+    const b = await fetchFile(`library/${it.id}/${f}`, p => msg(`Saving ${name}: ${label} ${p}%`, true));
+    if (f === 'timeline.json') tl = JSON.parse(await b.text());
     else blobs[f] = b;
   }
-  // write everything only once all files arrived, so a half download never replaces a good copy
+  // write only once everything arrived, so a half download never replaces a good copy
   for (const [f, b] of Object.entries(blobs)) await DB.put('files', b, it.id + '/' + f);
-  base.status = 'ready';
+  base.tl = tl; base.status = 'ready';
   delete base.note;
   await DB.put('items', base);
 }
 
 function schedulePoll() {
   clearTimeout(pollT);
-  items().then(list => {
+  DB.all('items').then(list => {
     if (list.some(i => i.status === 'converting') && document.visibilityState === 'visible')
       pollT = setTimeout(() => sync(true), 30000);
   });
 }
 $('syncBtn').onclick = () => sync();
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { sync(true); } else savePos(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync(true); else savePos(); });
 addEventListener('online', () => sync(true));
 
 // ---------- player ----------
-// Read-along player. Ideas from OpenReader (MIT, Richard Roberson): sentence
-// highlight, follow-or-browse with a "back to current" chip, sentence skip,
-// top-edge scrubber with undo, 0.5x-3x speed panel, Media Session controls.
-let SENTS = [];   // flat list: {a, b, el, seg}
-let sI = -1, browsing = false, autoScrolling = false, undoT = null;
+// cur = { b: book, part: item, ch: chapters }
+let cur = null, urls = [];
+let SENTS = [], sI = -1, browsing = false, autoScrolling = false, undoT = null;
+let scrubbing = false, scrubFrom = 0;
+const absNow = () => cur ? offsetOf(cur.b, partNo(cur.part)) + (au.currentTime || 0) : 0;
+const total = () => cur ? Math.max(cur.b.est, 1) : 1;
+const chIndex = a => { let i = 0; cur.ch.forEach((c, k) => { if (c.abs <= a + 0.5) i = k; }); return i; };
 
-async function openItem(id) {
-  const it = await DB.get('items', id);
-  if (!it || !it.tl) return;
-  if (cur && cur.id === id && au.src) { $('topTitle').textContent = it.title; show('play'); history.pushState({ play: id }, '', '#play'); return; }
-  cleanup();
-  cur = it;
-  const audio = await DB.get('files', id + '/audio.mp3');
-  if (!audio) { msg('Audio file missing on this phone. Delete it and check for new audio again.', true); return; }
+async function openBook(id, open, autoplay) {
+  if (cur && cur.b.id === id && au.src) { if (open) openNp(); if (autoplay && au.paused) toggle(); return; }
+  const b = await getBook(id);
+  if (!b || !b.parts.length) return;
+  savePos();
+  const pos = await getPos(b), meta = await getMeta(id);
+  let part = b.parts.find(p => partNo(p) === pos.p) || b.parts[0];
+  let t = part === b.parts.find(p => partNo(p) === pos.p) ? pos.t || 0 : 0;
+  if (meta.finished || (b.complete && partNo(part) === partNo(b.parts[b.parts.length - 1]) && t > part.duration - 3)) { part = b.parts[0]; t = 0; if (meta.finished) await setMeta(id, { finished: false }); }
+  await setMeta(id, { last: Date.now() });
+  DB.put('kv', id, 'lastBook');
+  cur = { b, part: null, ch: chaptersOf(b) };
+  await loadPart(part, t, autoplay);
+  if (open) openNp();
+  paintMini();
+}
+
+async function loadPart(part, t, autoplay) {
+  au.pause();
+  urls.forEach(URL.revokeObjectURL); urls = [];
+  const audio = await DB.get('files', part.id + '/audio.mp3');
+  if (!audio) { msg('Audio missing on this phone. Tap the refresh button to download it again.', true); return false; }
+  cur.part = part;
   const u = URL.createObjectURL(audio); urls.push(u);
-  const segs = it.tl.segments;
-  const figUrl = {};
+  await renderText(part);
+  au.src = u;
+  au.dataset.resume = t > 0 && t < part.duration - 1 ? t : 0;
+  au.dataset.autoplay = autoplay ? 1 : 0;
+  au.playbackRate = au.defaultPlaybackRate = speed;
+  paintNp(); paintTime();
+  highlight(+au.dataset.resume, true);
+  setMediaMeta();
+  return true;
+}
+
+async function renderText(part) {
+  const segs = part.tl.segments || [], figUrl = {};
   for (const sg of segs) if (sg.type === 'figure') {
-    const b = await DB.get('files', id + '/' + sg.src);
+    const b = await DB.get('files', part.id + '/' + sg.src);
     if (b) { figUrl[sg.src] = URL.createObjectURL(b); urls.push(figUrl[sg.src]); }
   }
   const sentHtml = (sg, i) => (sg.sents && sg.sents.length ? sg.sents : [{ t: sg.text, a: sg.start, b: sg.end }])
     .map((x, k) => `<span class="s" data-i="${i}" data-k="${k}">${esc(x.t)}</span>`).join(' ');
-  $('text').innerHTML = segs.map((sg, i) => {
+  $('npText').innerHTML = (cur.b.total > 1 ? `<div class="partHead">Part ${partNo(part)} of ${cur.b.total}</div>` : '') + segs.map((sg, i) => {
     if (sg.type === 'heading') return `<h3 class="seg" data-i="${i}">${sentHtml(sg, i)}</h3>`;
     if (sg.type === 'figure') return `<figure class="seg" data-i="${i}"><span class="s" data-i="${i}" data-k="0"></span>${figUrl[sg.src] ? `<img src="${figUrl[sg.src]}" alt="${esc(sg.text || 'Diagram')}">` : ''}<figcaption>${esc(sg.text || 'Diagram')} <span class="pg">Page ${sg.page}</span></figcaption></figure>`;
     if (sg.type === 'gap') return `<p class="seg gap" data-i="${i}"><span class="s" data-i="${i}" data-k="0">An image was here in the original, but it did not print into the PDF.</span> <span class="pg">Page ${sg.page}</span></p>`;
     return `<p class="seg" data-i="${i}">${sentHtml(sg, i)}</p>`;
   }).join('');
   SENTS = [];
-  $('text').querySelectorAll('.s').forEach(el => {
+  $('npText').querySelectorAll('.s').forEach(el => {
     const sg = segs[+el.dataset.i], k = +el.dataset.k;
     const x = sg.sents && sg.sents[k] ? sg.sents[k] : { a: sg.start, b: sg.end };
     SENTS.push({ a: x.a, b: x.b, el, seg: el.closest('.seg') });
   });
   SENTS.sort((p, q) => p.a - q.a);
   sI = -1; browsing = false; $('backToCur').classList.add('hide');
-  const p = (await DB.get('kv', 'pos:' + id)) || {};
-  const sp = +((await DB.get('kv', 'speedv')) || 1);
-  au.src = u;
-  au.dataset.resume = p.t && p.t < it.duration - 5 ? p.t : 0;
-  setSpeed(sp);
-  $('topTitle').textContent = it.title;
-  show('play');
-  history.pushState({ play: id }, '', '#play');
-  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: it.title, artist: 'Listen', artwork: [{ src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png' }] });
-  paintTime(+au.dataset.resume);
-  highlight(+au.dataset.resume, true);
 }
-function cleanup() { au.pause(); urls.forEach(URL.revokeObjectURL); urls = []; cur = null; SENTS = []; }
 
-const dur = () => au.duration || cur?.duration || 1;
-function paintTime(t) {
-  $('cur').textContent = fmt(t); $('dur').textContent = '-' + fmt(Math.max(0, dur() - t));
-  const f = Math.min(1, t / dur());
-  $('heard').style.width = (f * 100) + '%';
-  if (!scrubbing) $('seek').value = Math.round(f * 1000);
+// a new or re-converted part of the open book arrived
+async function refreshCur(changedId) {
+  const b = await getBook(cur.b.id);
+  if (!b) return;
+  const t = au.currentTime, wasPlaying = !au.paused;
+  cur.b = b; cur.ch = chaptersOf(b);
+  const fresh = b.parts.find(p => p.id === cur.part.id);
+  if (changedId === cur.part.id && fresh) await loadPart(fresh, t, wasPlaying);
+  else if (fresh) cur.part = fresh;
+  paintNp(); paintTime(); paintMini();
 }
+
+function unload() { au.pause(); au.removeAttribute('src'); au.load(); urls.forEach(URL.revokeObjectURL); urls = []; cur = null; SENTS = []; paintMini(); }
+
+async function seekAbs(a, keepBrowse) {
+  if (!cur) return;
+  a = Math.max(0, Math.min(total() - 0.2, a));
+  const L = locate(cur.b, a);
+  if (!L.part) { msg(`Part ${L.n} is still converting. It shows up here when it's ready.`); flashNote(`Part ${L.n} is still converting`); return; }
+  if (!keepBrowse) { browsing = false; $('backToCur').classList.add('hide'); }
+  if (L.part.id !== cur.part.id) { const wasPlaying = !au.paused; await loadPart(L.part, L.t, wasPlaying); }
+  else { au.currentTime = Math.min(L.t, (au.duration || L.part.duration) - 0.1); paintTime(); highlight(au.currentTime, true); }
+  savePos();
+}
+const toggle = () => { if (!cur) return; if (au.paused) au.play().catch(err => msg('Could not play: ' + err.message)); else au.pause(); };
+
 au.addEventListener('loadedmetadata', () => {
   const r = +au.dataset.resume; if (r) { au.currentTime = r; au.dataset.resume = 0; }
-  paintTime(au.currentTime);
+  paintTime();
+  if (+au.dataset.autoplay) { au.dataset.autoplay = 0; au.play().catch(() => {}); }
 });
-const toggle = () => { if (au.paused) au.play().catch(err => msg('Could not play: ' + err.message)); else au.pause(); };
-const seekTo = t => { au.currentTime = Math.max(0, Math.min(dur() - 0.1, t)); paintTime(au.currentTime); highlight(au.currentTime, true); };
+au.onplay = () => { paintPlay(); };
+au.onpause = () => { paintPlay(); savePos(); };
+au.onended = async () => {
+  savePos();
+  const n = partNo(cur.part), next = cur.b.parts.find(p => partNo(p) === n + 1);
+  if (next) { await loadPart(next, 0, true); savePos(); return; }
+  if (n < cur.b.total) { flashNote(`Part ${n + 1} is still converting. Open the app online later to get it.`); paintPlay(); return; }
+  await setMeta(cur.b.id, { finished: true });
+  flashNote('Finished'); paintPlay(); renderLib();
+};
+au.ontimeupdate = () => {
+  if (!cur) return;
+  if (!scrubbing) paintTime();
+  highlight(au.currentTime);
+  checkSleep();
+  if (Date.now() - lastSave > 5000) savePos();
+};
+
+function savePos() {
+  if (!cur || !cur.part || !au.src) return;
+  lastSave = Date.now();
+  DB.put('kv', { p: partNo(cur.part), t: au.currentTime, at: Date.now() }, 'bpos:' + cur.b.id);
+}
+addEventListener('pagehide', savePos);
+
+// ---------- now playing UI ----------
+let lastCh = -1;
+function paintTime() {
+  if (!cur) return;
+  const a = absNow(), T = total(), f = Math.min(1, a / T);
+  $('cur').textContent = fmt(a); $('left').textContent = '-' + fmt(T - a);
+  $('heard').style.width = (f * 100) + '%';
+  if (!scrubbing) $('seek').value = Math.round(f * 1000);
+  const i = chIndex(a), next = cur.ch[i + 1];
+  $('chapLeft').textContent = next ? `${fmt(next.abs - a)} left in chapter` : '';
+  if (i !== lastCh) { lastCh = i; $('npChapter').textContent = cur.ch[i]?.title || ''; $('miniSub').textContent = cur.ch[i]?.title || ''; setMediaMeta(); }
+  $('prevCh').disabled = false; $('nextCh').disabled = !cur.ch.slice(i + 1).some(c => !c.missing);
+  $('miniBar').style.width = (f * 100) + '%';
+  if ('mediaSession' in navigator && navigator.mediaSession.setPositionState) {
+    try { navigator.mediaSession.setPositionState({ duration: T, playbackRate: au.playbackRate || 1, position: Math.min(a, T) }); } catch (_) {}
+  }
+}
+function paintNp() {
+  if (!cur) return;
+  const b = cur.b;
+  $('npCover').outerHTML = coverHtml(b.title, 'lg').replace('class="cover lg"', 'class="cover lg" id="npCover"');
+  $('npTitle').textContent = b.title;
+  lastCh = -1;
+  const bits = [];
+  if (b.total > 1) bits.push(`Part ${partNo(cur.part)} of ${b.total}`);
+  if (!b.complete) bits.push(`${b.parts.length} of ${b.total} parts on this phone`);
+  if (b.voice) bits.push(`${VOICES[b.voice] || b.voice} voice`);
+  $('npPartNote').textContent = bits.join(' · ');
+  $('miniCover').outerHTML = coverHtml(b.title, 'sm').replace('class="cover sm"', 'class="cover sm" id="miniCover"');
+  $('miniTitle').textContent = b.title;
+}
+let noteT = null;
+function flashNote(t) { $('npPartNote').textContent = t; $('miniSub').textContent = t; clearTimeout(noteT); noteT = setTimeout(() => { if (cur) { paintNp(); paintTime(); } }, 8000); }
+function paintPlay() {
+  const p = !au.paused;
+  $('icPlay').classList.toggle('hide', p); $('icPause').classList.toggle('hide', !p);
+  $('play').setAttribute('aria-label', p ? 'Pause' : 'Play');
+  $('miniPlay').innerHTML = p ? ICON.pause : ICON.play;
+  $('miniPlay').setAttribute('aria-label', p ? 'Pause' : 'Play');
+}
+function paintMini() {
+  const show = !!cur && $('npView').classList.contains('hide') && $('setView').classList.contains('hide');
+  $('mini').classList.toggle('hide', !show);
+  document.body.classList.toggle('hasMini', show);
+  if (cur) paintPlay();
+}
+function setMediaMeta() {
+  if (!cur || !('mediaSession' in navigator)) return;
+  const ch = cur.ch[chIndex(absNow())];
+  try { navigator.mediaSession.metadata = new MediaMetadata({ title: cur.b.title, artist: ch?.title || 'Listen', album: 'Listen', artwork: [{ src: artwork(cur.b.title), sizes: '512x512', type: 'image/png' }] }); } catch (_) {}
+}
+
+function openNp() {
+  $('npView').classList.remove('hide');
+  document.documentElement.style.overflow = 'hidden';
+  if (history.state?.np !== 1) history.pushState({ np: 1 }, '', '#play');
+  paintMini(); paintNp(); paintTime(); paintPlay();
+  if (!$('npText').classList.contains('hide')) highlight(au.currentTime, true);
+}
+function closeNp() {
+  $('npView').classList.add('hide');
+  document.documentElement.style.overflow = '';
+  $('backToCur').classList.add('hide'); $('undoScrub').classList.add('hide');
+  paintMini(); renderLib();
+}
+$('npClose').onclick = () => { if (history.state?.np) history.back(); else closeNp(); };
+$('mini').addEventListener('click', e => { if (e.target.closest('#miniPlay')) { e.stopPropagation(); return toggle(); } openNp(); });
+$('mini').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target === $('mini')) openNp(); });
+$('npMore').onclick = () => cur && bookSheet(cur.b.id);
+$('npChapter').onclick = () => chapterSheet();
+$('chapBtn').onclick = () => chapterSheet();
+function setTab(t) {
+  $('tabPlayer').classList.toggle('on', t === 'p'); $('tabText').classList.toggle('on', t === 't');
+  $('tabPlayer').setAttribute('aria-selected', t === 'p'); $('tabText').setAttribute('aria-selected', t === 't');
+  $('npPlayer').classList.toggle('hide', t !== 'p'); $('npText').classList.toggle('hide', t !== 't');
+  DB.put('kv', t, 'tab');
+  if (t === 't') { browsing = false; $('backToCur').classList.add('hide'); highlight(au.currentTime, true); }
+  else $('backToCur').classList.add('hide');
+}
+$('tabPlayer').onclick = () => setTab('p');
+$('tabText').onclick = () => setTab('t');
+
 $('play').onclick = toggle;
-$('back15').onclick = () => seekTo(au.currentTime - 15);
-$('fwd30').onclick = () => seekTo(au.currentTime + 30);
-const sentAt = t => { let i = -1; for (let k = 0; k < SENTS.length; k++) { if (SENTS[k].a <= t + 0.05) i = k; else break; } return i; };
-function skipSent(d) {
-  if (!SENTS.length) return;
-  let i = sentAt(au.currentTime);
-  // going back within the first second of a sentence moves to the one before
-  if (d < 0 && i >= 0 && au.currentTime - SENTS[i].a > 1) d = 0;
-  i = Math.max(0, Math.min(SENTS.length - 1, i + d));
-  browsing = false; $('backToCur').classList.add('hide');
-  seekTo(SENTS[i].a + 0.01);
+$('back15').onclick = () => seekAbs(absNow() - 15);
+$('fwd30').onclick = () => seekAbs(absNow() + 30);
+function prevChapter() {
+  if (!cur) return;
+  const a = absNow(); let i = chIndex(a);
+  if (a - cur.ch[i].abs < 3 && i > 0) i--;
+  while (i > 0 && cur.ch[i].missing) i--;
+  seekAbs(cur.ch[i].abs + 0.01);
 }
-$('prevS').onclick = () => skipSent(-1);
-$('nextS').onclick = () => skipSent(1);
+function nextChapter() {
+  if (!cur) return;
+  const i = chIndex(absNow()), n = cur.ch.slice(i + 1).find(c => !c.missing);
+  if (n) seekAbs(n.abs + 0.01);
+}
+$('prevCh').onclick = prevChapter;
+$('nextCh').onclick = nextChapter;
 
-// speed panel, 0.5x to 3x in 0.1 steps
+function chapterSheet() {
+  if (!cur) return;
+  const a = absNow(), i = chIndex(a);
+  openSheet(`<h3>Chapters</h3><p class="hint">${cur.ch.length} in ${esc(cur.b.title)}</p>` + cur.ch.map((c, k) =>
+    `<button class="row${k === i ? ' on' : ''}${k < i ? ' played' : ''}" data-a="c${k}"${c.missing ? ' disabled style="opacity:.45"' : ''}><span class="l">${esc(c.title)}</span><span class="r">${c.missing ? 'converting' : fmt(c.abs)}</span></button>`).join(''),
+  a2 => { if (a2[0] !== 'c') return; const c = cur.ch[+a2.slice(1)]; if (c && !c.missing) { closeSheet(); seekAbs(c.abs + 0.01); } });
+  const on = $('sheetBody').querySelector('.row.on'); if (on) on.scrollIntoView({ block: 'center' });
+}
+
+// speed, 0.5x to 3x
+let speed = 1;
+const spLabel = v => v.toFixed(v % 1 && (v * 10) % 1 ? 2 : 1) + 'x';
 function setSpeed(v) {
-  v = Math.round(Math.min(3, Math.max(0.5, v)) * 100) / 100;
-  au.playbackRate = au.defaultPlaybackRate = v;
-  $('speed').textContent = $('speedVal').textContent = v.toFixed(v % 1 && (v * 10) % 1 ? 2 : 1) + 'x';
-  $('speedRange').value = v;
-  document.querySelectorAll('.presets button').forEach(b => b.classList.toggle('on', +b.dataset.sp === v));
+  speed = Math.round(Math.min(3, Math.max(0.5, v)) * 100) / 100;
+  au.playbackRate = au.defaultPlaybackRate = speed;
+  $('speed').textContent = spLabel(speed);
+  $('speed').classList.toggle('on', speed !== 1);
+  DB.put('kv', speed, 'speedv');
 }
-$('speed').onclick = () => { const p = $('speedPanel'); p.classList.toggle('hide'); $('speed').setAttribute('aria-expanded', !p.classList.contains('hide')); };
-$('speedRange').oninput = e => { setSpeed(+e.target.value); DB.put('kv', au.playbackRate, 'speedv'); };
-document.querySelector('.presets').onclick = e => { const b = e.target.closest('button'); if (!b) return; setSpeed(+b.dataset.sp); DB.put('kv', au.playbackRate, 'speedv'); };
+$('speed').onclick = () => {
+  const P = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+  openSheet(`<h3>Speed</h3><div class="speedBig" id="spBig">${spLabel(speed)}</div><input type="range" min="0.5" max="3" step="0.05" value="${speed}" aria-label="Speed"><div class="presets">${P.map(p => `<button data-a="p${p}" class="${p === speed ? 'on' : ''}">${spLabel(p)}</button>`).join('')}</div>`,
+    (a, t) => {
+      if (a === 'input') setSpeed(+t.value);
+      else if (a[0] === 'p') setSpeed(+a.slice(1));
+      else return;
+      $('spBig').textContent = spLabel(speed);
+      $('sheetBody').querySelector('input[type=range]').value = speed;
+      $('sheetBody').querySelectorAll('.presets button').forEach(b => b.classList.toggle('on', +b.dataset.a.slice(1) === speed));
+    });
+};
 
-// text size
-let fs = 18;
-const setFs = v => { fs = Math.max(14, Math.min(28, v)); document.documentElement.style.setProperty('--fs', fs + 'px'); DB.put('kv', fs, 'fs'); };
-$('txtSm').onclick = () => setFs(fs - 2);
-$('txtLg').onclick = () => setFs(fs + 2);
+// sleep timer
+let sleep = null, sleepTick = null;
+function setSleep(s) {
+  sleep = s; clearInterval(sleepTick);
+  if (s) sleepTick = setInterval(paintSleep, 1000);
+  paintSleep();
+}
+function paintSleep() {
+  const l = $('sleepLbl');
+  $('sleepBtn').classList.toggle('on', !!sleep);
+  if (!sleep) { l.textContent = 'Sleep'; return; }
+  if (sleep.chapter) { l.textContent = 'End of chapter'; return; }
+  const left = (sleep.until - Date.now()) / 1000;
+  l.textContent = fmt(left);
+  if (left <= 0) checkSleep();
+}
+function checkSleep() {
+  if (!sleep || !cur) return;
+  const hit = sleep.chapter ? chIndex(absNow()) !== sleep.ch : Date.now() >= sleep.until;
+  if (!hit) return;
+  if (sleep.chapter) { const c = cur.ch[sleep.ch + 1]; if (c) { au.currentTime = Math.max(0, c.abs - offsetOf(cur.b, partNo(cur.part))); } }
+  au.pause(); setSleep(null); savePos();
+  flashNote('Sleep timer stopped it');
+}
+$('sleepBtn').onclick = () => {
+  const opts = [5, 10, 15, 30, 45, 60];
+  openSheet(`<h3>Sleep timer</h3><p class="hint">Pauses the book for you.</p>` +
+    (sleep ? `<button class="row on" data-a="off">${ICON.check}<span class="l">Turn off</span><span class="r">${esc($('sleepLbl').textContent)}</span></button>` : '') +
+    opts.map(m => `<button class="row" data-a="m${m}"><span class="l">${m} minutes</span></button>`).join('') +
+    `<button class="row" data-a="ch"><span class="l">End of this chapter</span></button>`,
+  a => {
+    if (a === 'off') setSleep(null);
+    else if (a === 'ch') setSleep({ chapter: true, ch: chIndex(absNow()) });
+    else if (a[0] === 'm') setSleep({ until: Date.now() + +a.slice(1) * 60000 });
+    else return;
+    closeSheet();
+  });
+};
 
-// scrubber with undo
-let scrubbing = false, scrubFrom = 0;
-$('seek').addEventListener('pointerdown', () => { scrubbing = true; scrubFrom = au.currentTime; });
-$('seek').addEventListener('input', e => { if (!scrubbing) { scrubbing = true; scrubFrom = au.currentTime; } const t = e.target.value / 1000 * dur(); $('cur').textContent = fmt(t); $('heard').style.width = (e.target.value / 10) + '%'; });
-$('seek').addEventListener('change', e => {
+// scrubber across the whole book, with undo
+$('seek').addEventListener('pointerdown', () => { scrubbing = true; scrubFrom = absNow(); });
+$('seek').addEventListener('input', e => {
+  if (!cur) return;
+  if (!scrubbing) { scrubbing = true; scrubFrom = absNow(); }
+  const a = e.target.value / 1000 * total();
+  $('cur').textContent = fmt(a); $('heard').style.width = (e.target.value / 10) + '%';
+  $('chapLeft').textContent = cur.ch[chIndex(a)]?.title || '';
+});
+$('seek').addEventListener('change', async e => {
+  if (!cur) return;
+  const a = e.target.value / 1000 * total();
   scrubbing = false;
-  const t = e.target.value / 1000 * dur();
-  if (Math.abs(t - scrubFrom) > 20) {
+  if (Math.abs(a - scrubFrom) > 20) {
     const back = scrubFrom;
     $('undoScrub').classList.remove('hide');
-    $('undoScrub').onclick = () => { $('undoScrub').classList.add('hide'); browsing = false; seekTo(back); };
+    $('undoScrub').onclick = () => { $('undoScrub').classList.add('hide'); seekAbs(back); };
     clearTimeout(undoT); undoT = setTimeout(() => $('undoScrub').classList.add('hide'), 10000);
   }
-  browsing = false; $('backToCur').classList.add('hide');
-  seekTo(t);
+  await seekAbs(a);
+  paintTime();
 });
 
-// tap a sentence to jump there
-$('text').addEventListener('click', e => {
+// read-along: tap a sentence to jump, scroll by hand to browse
+$('npText').addEventListener('click', e => {
   const el = e.target.closest('.s') || e.target.closest('.seg')?.querySelector('.s');
   if (!el || !cur) return;
   const x = SENTS.find(z => z.el === el);
   if (!x) return;
   browsing = false; $('backToCur').classList.add('hide');
-  seekTo(x.a + 0.01);
+  au.currentTime = x.a + 0.01; highlight(au.currentTime, true); paintTime();
   if (au.paused) toggle();
 });
-
-// follow or browse: scrolling by hand stops auto-scroll until you tap the chip
-const userScroll = () => { if (!autoScrolling && cur && !$('playView').classList.contains('hide')) { browsing = true; $('backToCur').classList.remove('hide'); } };
-addEventListener('touchmove', userScroll, { passive: true });
-addEventListener('wheel', userScroll, { passive: true });
+const userScroll = () => { if (!autoScrolling && cur && !$('npText').classList.contains('hide')) { browsing = true; $('backToCur').classList.remove('hide'); } };
+$('npText').addEventListener('touchmove', userScroll, { passive: true });
+$('npText').addEventListener('wheel', userScroll, { passive: true });
 $('backToCur').onclick = () => { browsing = false; $('backToCur').classList.add('hide'); highlight(au.currentTime, true); };
-
-au.onplay = () => { $('icPlay').classList.add('hide'); $('icPause').classList.remove('hide'); $('play').setAttribute('aria-label', 'Pause'); };
-au.onpause = () => { $('icPause').classList.add('hide'); $('icPlay').classList.remove('hide'); $('play').setAttribute('aria-label', 'Play'); savePos(); };
-au.onended = () => savePos();
-au.ontimeupdate = () => {
-  const t = au.currentTime;
-  if (!scrubbing) paintTime(t);
-  highlight(t);
-  if (Date.now() - lastSave > 5000) savePos();
-  if ('mediaSession' in navigator && navigator.mediaSession.setPositionState && au.duration) {
-    try { navigator.mediaSession.setPositionState({ duration: au.duration, playbackRate: au.playbackRate, position: Math.min(t, au.duration) }); } catch (_) {}
-  }
-};
+const sentAt = t => { let i = -1; for (let k = 0; k < SENTS.length; k++) { if (SENTS[k].a <= t + 0.05) i = k; else break; } return i; };
 function highlight(t, force) {
   if (!cur || !SENTS.length) return;
   const i = sentAt(t);
@@ -427,49 +858,46 @@ function highlight(t, force) {
   if (i < 0) return;
   const x = SENTS[i];
   x.el.classList.add('on'); x.seg?.classList.add('on');
-  $('now').textContent = x.el.textContent || (x.seg?.querySelector('figcaption')?.textContent ?? '');
-  if (!browsing && document.visibilityState === 'visible' && !$('playView').classList.contains('hide')) {
+  if (!browsing && document.visibilityState === 'visible' && !$('npView').classList.contains('hide') && !$('npText').classList.contains('hide')) {
     autoScrolling = true;
     x.el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     setTimeout(() => { autoScrolling = false; }, 700);
   }
 }
-function savePos() {
-  if (!cur || !au.src) return;
-  lastSave = Date.now();
-  DB.put('kv', { t: au.currentTime, at: Date.now() }, 'pos:' + cur.id);
-}
-addEventListener('pagehide', savePos);
+
+// text size
+let fs = 18;
+const setFs = v => { fs = Math.max(14, Math.min(28, v)); document.documentElement.style.setProperty('--fs', fs + 'px'); DB.put('kv', fs, 'fs'); };
 
 if ('mediaSession' in navigator) {
   const h = {
     play: () => au.play(), pause: () => au.pause(),
-    seekbackward: () => seekTo(au.currentTime - 15), seekforward: () => seekTo(au.currentTime + 30),
-    seekto: e => seekTo(e.seekTime),
-    previoustrack: () => skipSent(-1), nexttrack: () => skipSent(1),
+    seekbackward: () => seekAbs(absNow() - 15), seekforward: () => seekAbs(absNow() + 30),
+    seekto: e => seekAbs(e.seekTime),
+    previoustrack: prevChapter, nexttrack: nextChapter,
   };
   for (const k in h) { try { navigator.mediaSession.setActionHandler(k, h[k]); } catch (_) {} }
 }
 
-// ---------- views ----------
-function show(v) {
-  $('libView').classList.toggle('hide', v !== 'lib');
-  $('playView').classList.toggle('hide', v !== 'play');
-  $('setView').classList.toggle('hide', v !== 'set');
-  $('dock').classList.toggle('hide', v !== 'play');
-  if (v !== 'play') { $('backToCur').classList.add('hide'); $('undoScrub').classList.add('hide'); }
-  $('backBtn').classList.toggle('hide', v === 'lib');
-  if (v !== 'play') $('topTitle').textContent = v === 'set' ? 'Settings' : 'Listen';
-  if (v === 'lib') renderLib();
-  if (v === 'set') storageNote();
+// ---------- settings + navigation ----------
+function showSet() {
+  $('libView').classList.add('hide'); $('setView').classList.remove('hide');
+  if (history.state?.set !== 1) history.pushState({ set: 1 }, '', '#settings');
+  paintMini(); storageNote();
 }
-$('backBtn').onclick = () => { if (history.state?.play) history.back(); else show('lib'); };
-addEventListener('popstate', () => { savePos(); show('lib'); });
-$('setBtn').onclick = () => show('set');
+function hideSet() { $('setView').classList.add('hide'); $('libView').classList.remove('hide'); paintMini(); renderLib(); }
+$('setBtn').onclick = showSet;
+$('setBack').onclick = () => { if (history.state?.set) history.back(); else hideSet(); };
+addEventListener('popstate', () => {
+  if (!$('sheet').classList.contains('hide')) closeSheet();
+  if (!$('npView').classList.contains('hide')) { savePos(); closeNp(); }
+  if (!$('setView').classList.contains('hide')) hideSet();
+});
 $('saveSet').onclick = async () => {
   S.token = $('token').value.trim(); S.repo = $('repo').value.trim() || S.repo;
   await DB.put('kv', S, 'settings');
-  msg('Saved.'); show('lib'); sync();
+  msg('Saved.'); if (history.state?.set) history.back(); else hideSet();
+  sync();
 };
 async function storageNote() {
   let t = `App version ${APP_VERSION}.`;
@@ -482,9 +910,15 @@ async function storageNote() {
   const s = await DB.get('kv', 'settings');
   if (s) S = { ...S, ...s };
   const f = await DB.get('kv', 'fs'); if (f) setFs(f);
+  setSpeed(+((await DB.get('kv', 'speedv')) || 1));
+  shelf = (await DB.get('kv', 'shelf')) || 'all';
+  if ((await DB.get('kv', 'tab')) === 't') setTab('t');
   $('token').value = S.token; $('repo').value = S.repo;
-  show('lib');
-  if (!S.token) msg('First time: tap the gear and add your GitHub token.', true);
+  if (location.hash) history.replaceState(null, '', location.pathname);
+  await renderLib();
+  const last = await DB.get('kv', 'lastBook');
+  if (last) await openBook(last, false, false);
+  if (!S.token && S.repo !== 'demo') msg('First time: tap the gear and add your GitHub token.', true);
   else sync(true);
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});

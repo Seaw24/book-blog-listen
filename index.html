@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Listen</title>
-<meta name="description" content="Turn PDFs into audio you can play offline, with diagrams and your spot saved.">
+<meta name="description" content="Turn PDFs into audiobooks you can play offline, with folders, chapters, diagrams and your spot saved.">
 <meta name="theme-color" content="#00a86b">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Listen">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -16,74 +16,89 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="top">
-  <button id="backBtn" class="icon hide" aria-label="Back to library">&#8249;</button>
-  <h1 id="topTitle">Listen</h1>
-  <button id="setBtn" class="icon" aria-label="Settings">&#9881;</button>
-</header>
 
-<section id="libView">
-  <div class="uploadBox">
-    <label class="upload" for="file">Upload PDF</label>
-    <input id="file" type="file" accept="application/pdf,.pdf" multiple hidden>
-    <button id="syncBtn" class="ghost">Check for new audio</button>
-  </div>
+<!-- LIBRARY -->
+<section id="libView" class="view">
+  <header class="libHead">
+    <h1>Library</h1>
+    <div class="headBtns">
+      <button id="syncBtn" class="iconBtn" aria-label="Check for new audio"><svg viewBox="0 0 24 24"><path d="M12 4a8 8 0 0 1 7.4 5H17v2h6V5h-2v2.3A10 10 0 0 0 2 12h2a8 8 0 0 1 8-8zm8 8a8 8 0 0 1-14.9 4H7v-2H1v6h2v-2.3A10 10 0 0 0 22 12h-2z"/></svg></button>
+      <button id="setBtn" class="iconBtn" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.4-2.5 1a7 7 0 0 0-1.7-1L15 3.3h-4L10.6 6a7 7 0 0 0-1.7 1l-2.5-1-2 3.4L6.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.4 2.5-1a7 7 0 0 0 1.7 1l.4 2.7h4l.4-2.7a7 7 0 0 0 1.7-1l2.5 1 2-3.4zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg></button>
+    </div>
+  </header>
+  <div class="shelfBar"><div id="shelves" class="shelves" role="tablist"></div></div>
   <p id="msg" class="msg" role="status"></p>
-  <ul id="lib" class="lib"></ul>
-  <div id="gone" class="hide"><h2 class="goneH">Removed from this phone, still on GitHub</h2><ul id="goneList" class="lib"></ul></div>
-  <p id="empty" class="empty hide">Nothing here yet. Upload a PDF and it turns into audio in a few minutes. Your phone can be locked while it converts.</p>
+  <ul id="books" class="books"></ul>
+  <div id="empty" class="empty hide"></div>
+  <div id="gone" class="hide"><h2 class="sub">Removed from this phone, still on GitHub</h2><ul id="goneList" class="books"></ul></div>
+  <label class="fab" for="file" aria-label="Add PDF"><svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg><span>Add PDF</span></label>
+  <input id="file" type="file" accept="application/pdf,.pdf" multiple hidden>
 </section>
 
-<section id="playView" class="hide">
-  <div id="text" class="text"></div>
-  <div class="chips">
-    <button id="backToCur" class="chip hide">Back to where it's reading</button>
-    <button id="undoScrub" class="chip hide">Undo jump</button>
-  </div>
-</section>
-
-<div id="dock" class="dock hide" aria-label="Playback controls">
-  <div class="scrub"><div class="rail"></div><div id="heard" class="heard"></div>
-    <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Position"></div>
-  <div class="dockRow">
-    <span id="cur" class="time">0:00</span>
-    <button id="back15" class="ctl" aria-label="Back 15 seconds">15<small>&#8634;</small></button>
-    <button id="prevS" class="ctl" aria-label="Previous sentence"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
-    <button id="play" class="playBig" aria-label="Play"><svg id="icPlay" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg><svg id="icPause" class="hide" viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg></button>
-    <button id="nextS" class="ctl" aria-label="Next sentence"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
-    <button id="fwd30" class="ctl" aria-label="Forward 30 seconds">30<small>&#8635;</small></button>
-    <span id="dur" class="time">0:00</span>
-  </div>
-  <div class="dockRow small">
-    <button id="speed" class="pill" aria-expanded="false" aria-controls="speedPanel">1.0x</button>
-    <span id="now" class="now"></span>
-    <button id="txtSm" class="pill" aria-label="Smaller text">A&#8722;</button>
-    <button id="txtLg" class="pill" aria-label="Bigger text">A+</button>
-  </div>
-  <div id="speedPanel" class="speedPanel hide">
-    <div class="speedHead"><span>Speed</span><b id="speedVal">1.0x</b></div>
-    <input id="speedRange" type="range" min="0.5" max="3" step="0.1" value="1" aria-label="Playback speed">
-    <div class="speedEnds"><span>0.5x</span><span>3.0x</span></div>
-    <div class="presets"><button data-sp="1">1x</button><button data-sp="1.25">1.25x</button><button data-sp="1.5">1.5x</button><button data-sp="1.75">1.75x</button><button data-sp="2">2x</button></div>
-  </div>
+<!-- MINI PLAYER -->
+<div id="mini" class="mini hide" role="button" tabindex="0" aria-label="Open player">
+  <div class="miniProg"><i id="miniBar"></i></div>
+  <div class="cover sm" id="miniCover"></div>
+  <div class="miniTxt"><b id="miniTitle"></b><span id="miniSub"></span></div>
+  <button id="miniPlay" class="iconBtn" aria-label="Play"></button>
 </div>
 
-<section id="setView" class="hide">
-  <h2>Settings</h2>
-  <p>The app keeps your audio on this phone. To upload, it needs a GitHub token for your <b>pdf-listen-data</b> repo. Uploads and checks for new audio need internet. Listening does not.</p>
-  <label>GitHub token<input id="token" type="password" autocomplete="off" placeholder="github_pat_..."></label>
-  <label>Data repo<input id="repo" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" value="Seaw24/pdf-listen-data"></label>
-  <button id="saveSet" class="primary">Save</button>
-  <details>
-    <summary>How to make the token</summary>
-    <ol>
-      <li>On GitHub: Settings, Developer settings, Personal access tokens, Fine-grained tokens, Generate new token.</li>
-      <li>Repository access: Only select repositories, pick <b>pdf-listen-data</b>.</li>
-      <li>Permissions: Contents read and write, Actions read.</li>
-      <li>Copy the token and paste it above. It stays on this phone only.</li>
-    </ol>
-  </details>
-  <p id="storage" class="small"></p>
+<!-- NOW PLAYING -->
+<section id="npView" class="view np hide" aria-label="Now playing">
+  <header class="npHead">
+    <button id="npClose" class="iconBtn" aria-label="Back to library"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6-1.4-1.4L12 12.2 7.4 7.6z"/></svg></button>
+    <div class="npTabs" role="tablist"><button id="tabPlayer" class="on" role="tab">Player</button><button id="tabText" role="tab">Text</button></div>
+    <button id="npMore" class="iconBtn" aria-label="Book options"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
+  </header>
+  <div id="npPlayer" class="npBody">
+    <div class="cover lg" id="npCover"></div>
+    <h2 id="npTitle" class="npTitle"></h2>
+    <button id="npChapter" class="npChapter"></button>
+    <p id="npPartNote" class="npNote"></p>
+  </div>
+  <div id="npText" class="npBody text hide"></div>
+  <div class="chips"><button id="backToCur" class="chip hide">Back to where it's reading</button><button id="undoScrub" class="chip hide">Undo jump</button></div>
+  <div class="npControls">
+    <div class="scrub"><div class="rail"></div><div id="heard" class="heard"></div><input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Position in book"></div>
+    <div class="times"><span id="cur">0:00</span><span id="chapLeft"></span><span id="left">-0:00</span></div>
+    <div class="ctlRow">
+      <button id="prevCh" class="ctl" aria-label="Previous chapter"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+      <button id="back15" class="ctl num" aria-label="Back 15 seconds">15<small>&#8634;</small></button>
+      <button id="play" class="playBig" aria-label="Play"><svg id="icPlay" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg><svg id="icPause" class="hide" viewBox="0 0 24 24"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg></button>
+      <button id="fwd30" class="ctl num" aria-label="Forward 30 seconds">30<small>&#8635;</small></button>
+      <button id="nextCh" class="ctl" aria-label="Next chapter"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+    </div>
+    <div class="toolRow">
+      <button id="speed" class="tool">1.0x</button>
+      <button id="sleepBtn" class="tool"><svg viewBox="0 0 24 24"><path d="M12.3 3a8.9 8.9 0 1 0 8.7 10.9A7 7 0 0 1 12.3 3z"/></svg><span id="sleepLbl">Sleep</span></button>
+      <button id="chapBtn" class="tool"><svg viewBox="0 0 24 24"><path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h10v2H4z"/></svg>Chapters</button>
+    </div>
+  </div>
+</section>
+
+<!-- SHEETS -->
+<div id="scrim" class="scrim hide"></div>
+<div id="sheet" class="sheet hide" role="dialog" aria-modal="true"><div class="grab"></div><div id="sheetBody"></div></div>
+
+<!-- SETTINGS -->
+<section id="setView" class="view hide">
+  <header class="libHead"><button id="setBack" class="iconBtn" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15.4 7.4L14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg></button><h1>Settings</h1><span></span></header>
+  <div class="setBody">
+    <p>Your audio lives on this phone. To add PDFs, the app needs a GitHub token for your <b>pdf-listen-data</b> repo. Adding and checking for new audio need internet. Listening does not.</p>
+    <label>GitHub token<input id="token" type="password" autocomplete="off" placeholder="github_pat_..."></label>
+    <label>Data repo<input id="repo" type="text" autocapitalize="off" autocorrect="off" spellcheck="false" value="Seaw24/pdf-listen-data"></label>
+    <button id="saveSet" class="primary">Save</button>
+    <details>
+      <summary>How to make the token</summary>
+      <ol>
+        <li>On GitHub: Settings, Developer settings, Personal access tokens, Fine-grained tokens, Generate new token.</li>
+        <li>Repository access: Only select repositories, pick <b>pdf-listen-data</b>.</li>
+        <li>Permissions: Contents read and write, Actions read.</li>
+        <li>Copy the token and paste it above. It stays on this phone only.</li>
+      </ol>
+    </details>
+    <p id="storage" class="small"></p>
+  </div>
 </section>
 
 <audio id="au" preload="auto" playsinline></audio>

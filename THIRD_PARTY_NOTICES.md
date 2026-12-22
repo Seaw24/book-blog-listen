@@ -1,3 +1,5 @@
+The library and Now Playing layout follow the design of BookPlayer (GPL-3.0, Gianni Carlo). No BookPlayer code is used; the screens were written from scratch.
+
 Parts of the player (layout of the playback dock, top-edge scrubber, follow-or-browse, sentence skip, speed range) are adapted from OpenReader, used under the MIT License:
 
 MIT License

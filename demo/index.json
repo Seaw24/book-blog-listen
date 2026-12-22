@@ -12,6 +12,38 @@
    "figures": 1,
    "missing_images": 0,
    "added": "2026-12-21T09:40:00Z"
+  },
+  {
+   "id": "sample-book-p01",
+   "title": "Sample book (the hash table lecture twice) \u00b7 Part 1 of 2: Lecture 7: Hash tables",
+   "duration": 38.4,
+   "files": [
+    "audio.mp3",
+    "timeline.json",
+    "fig-01.png"
+   ],
+   "book": "sample-book",
+   "part": 1,
+   "parts": 2,
+   "figures": 1,
+   "missing_images": 0,
+   "added": "2026-12-22T03:00:00Z"
+  },
+  {
+   "id": "sample-book-p02",
+   "title": "Sample book (the hash table lecture twice) \u00b7 Part 2 of 2: Lecture 7: Hash tables",
+   "duration": 38.4,
+   "files": [
+    "audio.mp3",
+    "timeline.json",
+    "fig-01.png"
+   ],
+   "book": "sample-book",
+   "part": 2,
+   "parts": 2,
+   "figures": 1,
+   "missing_images": 0,
+   "added": "2026-12-22T03:00:00Z"
   }
  ]
 }
