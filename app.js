@@ -11,7 +11,7 @@ const fmtLong = s => { const m = Math.round((s || 0) / 60); return m >= 60 ? `${
 const au = $('au');
 let S = { token: '', repo: 'Seaw24/pdf-listen-data' };
 let pollT = null, lastSave = 0;
-const APP_VERSION = 14;
+const APP_VERSION = 15;
 const VOICES = { am_michael: 'Michael', af_heart: 'Heart' };
 const ICON = {
   more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
@@ -156,9 +156,14 @@ function artwork(t) {
 let shelf = 'all';
 const SHELF_NAME = { all: 'All', progress: 'In progress', finished: 'Finished' };
 
+let openGroup = null, pendingRender = false;
 async function renderLib() {
+  if (drag) { pendingRender = true; return; }
   renderGone();
   const books = await loadBooks(), folders = await getFolders();
+  const groups = await getGroups(), gOf = {};
+  for (const [gid, g] of Object.entries(groups)) for (const m of g.members) gOf[m] = gid;
+  if (openGroup && !groups[openGroup]) openGroup = null;
   const rows = [];
   for (const b of books) { const pos = await getPos(b), meta = await getMeta(b.id); rows.push({ b, pos, meta, pct: progressOf(b, pos, meta) }); }
   const isFin = r => r.meta.finished || r.pct >= 99;
@@ -168,8 +173,38 @@ async function renderLib() {
   $('shelves').innerHTML = ['all', 'progress', 'finished', ...folders.map(f => 'f:' + f)].map(s =>
     `<button class="shelf${s === shelf ? ' on' : ''}" role="tab" aria-selected="${s === shelf}" data-shelf="${esc(s)}">${s.startsWith('f:') ? esc(s.slice(2)) : SHELF_NAME[s]} <span class="n">${count(s)}</span></button>`).join('') +
     `<button class="shelf add" data-newfolder>${ICON.plus.replace('<svg', '<svg style="width:18px;height:18px"')}New folder</button>`;
-  const list = rows.filter(r => inShelf(r, shelf)).sort((x, y) => (y.meta.last || 0) - (x.meta.last || 0) || y.b.added.localeCompare(x.b.added));
-  $('books').innerHTML = list.map(({ b, meta, pct }) => {
+  const byId = Object.fromEntries(rows.map(r => [r.b.id, r]));
+  let list = rows.filter(r => inShelf(r, shelf)).sort((x, y) => (y.meta.last || 0) - (x.meta.last || 0) || y.b.added.localeCompare(x.b.added));
+  document.body.classList.toggle('inGroup', !!openGroup);
+  let html = '';
+  if (openGroup) {
+    // inside a group: its books in the order they were put together
+    const g = groups[openGroup];
+    list = g.members.map(m => byId[m]).filter(Boolean);
+    html = `<li class="groupHead"><button class="iconBtn" data-closegroup aria-label="Back to library"><svg viewBox="0 0 24 24"><path d="M15.4 7.4L14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg></button><h2>${esc(g.name)}</h2><button class="iconBtn more" data-gmore="${esc(openGroup)}" aria-label="Group options">${ICON.more}</button></li>` +
+      `<li class="outZone" id="outZone">Drop here to take it out of the group</li>`;
+  } else {
+    // a group shows as one row, where its most recently played book would be
+    const seen = new Set(), out = [];
+    for (const r of list) {
+      const gid = gOf[r.b.id];
+      if (!gid) { out.push(r); continue; }
+      if (seen.has(gid)) continue;
+      seen.add(gid); out.push({ gid });
+    }
+    list = out;
+  }
+  const groupRow = gid => {
+    const g = groups[gid], ms = g.members.map(m => byId[m]).filter(Boolean);
+    const done = ms.filter(r => r.meta.finished || r.pct >= 99).length;
+    const started = ms.filter(r => r.pct > 0).length;
+    const covers = ms.slice(0, 4).map(r => `<i style="${coverStyle(r.b.title)}"></i>`).join('');
+    const folder = byId[g.members[0]]?.meta.folder;
+    const m = `${ms.length} item${ms.length === 1 ? '' : 's'}` + (done ? ` · ${done} finished` : started ? ` · ${started} started` : '') + (folder && shelf !== 'f:' + folder ? ` · ${esc(folder)}` : '');
+    return `<li class="book group" data-gid="${esc(gid)}"><button class="tap" data-opengroup="${esc(gid)}"><div class="cover sm stack" aria-hidden="true">${covers}</div><div class="info"><div class="t">${esc(g.name)}</div><div class="m">${m}</div></div></button>` +
+      `<button class="iconBtn more" data-gmore="${esc(gid)}" aria-label="Options for ${esc(g.name)}">${ICON.more}</button></li>`;
+  };
+  $('books').innerHTML = html + list.map(row => row.gid ? groupRow(row.gid) : (({ b, meta, pct }) => {
     let m;
     if (b.status === 'ready') {
       const fin = meta.finished || pct >= 99;
@@ -183,9 +218,9 @@ async function renderLib() {
     const bar = b.status === 'ready' ? `<div class="bar"><i style="width:${meta.finished ? 100 : pct}%"></i></div>` : '';
     return `<li class="book" data-id="${esc(b.id)}"><button class="tap" data-open="${esc(b.id)}">${coverHtml(b.title, 'sm')}<div class="info"><div class="t">${esc(b.title)}</div><div class="m">${m}</div>${bar}</div></button>` +
       `<button class="iconBtn more" data-more="${esc(b.id)}" aria-label="Options for ${esc(b.title)}">${ICON.more}</button></li>`;
-  }).join('') + (shelf.startsWith('f:') ? `<li class="book"><button class="restore" data-renamefolder>Rename folder</button>&nbsp;<button class="restore" data-delfolder style="color:#e5484d">Delete folder</button></li>` : '');
+  })(row)).join('') + (shelf.startsWith('f:') && !openGroup ? `<li class="book"><button class="restore" data-renamefolder>Rename folder</button>&nbsp;<button class="restore" data-delfolder style="color:#e5484d">Delete folder</button></li>` : '');
   const e = $('empty');
-  e.classList.toggle('hide', list.length > 0);
+  e.classList.toggle('hide', list.length > 0 || !!openGroup);
   e.innerHTML = !books.length ? '<b>No books yet</b>Send Claude a PDF and it shows up here.' :
     shelf === 'progress' ? '<b>Nothing in progress</b>Books you have started show up here.' :
     shelf === 'finished' ? '<b>Nothing finished yet</b>Books you finish show up here.' :
@@ -199,6 +234,12 @@ $('shelves').addEventListener('click', async e => {
   if (e.target.closest('[data-newfolder]')) newFolderSheet();
 });
 $('books').addEventListener('click', async e => {
+  if (suppressClick) { suppressClick = false; e.preventDefault(); e.stopPropagation(); return; }
+  if (e.target.closest('[data-closegroup]')) { if (history.state?.group) history.back(); else { openGroup = null; renderLib(); } return; }
+  const og = e.target.closest('[data-opengroup]');
+  if (og) { openGroup = og.dataset.opengroup; history.pushState({ group: openGroup }, '', '#group'); scrollTo(0, 0); return renderLib(); }
+  const gm = e.target.closest('[data-gmore]');
+  if (gm) return groupSheet(gm.dataset.gmore);
   const mo = e.target.closest('[data-more]');
   if (mo) return bookSheet(mo.dataset.more);
   if (e.target.closest('[data-renamefolder]')) return renameFolderSheet(shelf.slice(2));
@@ -233,6 +274,155 @@ $('goneList').addEventListener('click', async e => {
   await sync();
 });
 
+// ---------- groups (drag one book onto another, like iPhone folders) ----------
+const getGroups = async () => (await DB.get('kv', 'groups')) || {};
+const saveGroups = g => DB.put('kv', g, 'groups');
+const groupIdOf = (g, id) => Object.keys(g).find(k => g[k].members.includes(id)) || null;
+function groupName(a, b) {
+  // the words both titles start with, like "A Philosophy of Software Design"
+  const x = a.split(/\s+/), y = b.split(/\s+/); let k = 0;
+  while (k < x.length && k < y.length && x[k].replace(/[:,.]$/, '').toLowerCase() === y[k].replace(/[:,.]$/, '').toLowerCase()) k++;
+  const common = x.slice(0, k).join(' ').replace(/[:,.\-–—]+$/, '').trim();
+  return common.split(/\s+/).length >= 2 ? common : 'Group';
+}
+async function removeFromGroup(id) {
+  const g = await getGroups(), gid = groupIdOf(g, id);
+  if (!gid) return;
+  g[gid].members = g[gid].members.filter(m => m !== id);
+  if (g[gid].members.length < 2) delete g[gid];  // one book left: it goes back to being a normal book
+  await saveGroups(g);
+}
+async function addToGroup(gid, id) {
+  const g = await getGroups();
+  for (const k of Object.keys(g)) if (k !== gid) { g[k].members = g[k].members.filter(m => m !== id); if (g[k].members.length < 2) delete g[k]; }
+  if (!g[gid]) return;
+  if (!g[gid].members.includes(id)) g[gid].members.push(id);
+  await saveGroups(g);
+  const folder = (await getMeta(g[gid].members[0])).folder || null;
+  await setMeta(id, { folder });
+}
+async function groupBooks(targetId, dropId) {
+  const g = await getGroups(), tg = groupIdOf(g, targetId);
+  if (tg) return addToGroup(tg, dropId);
+  const books = await loadBooks(), ta = books.find(b => b.id === targetId), da = books.find(b => b.id === dropId);
+  const gid = 'g' + Date.now().toString(36);
+  g[gid] = { name: groupName(ta?.title || '', da?.title || ''), members: [targetId], created: Date.now() };
+  await saveGroups(g);
+  await addToGroup(gid, dropId);
+  return gid;
+}
+// groups that Claude set up for you on the server, applied once each
+async function applyServerGroups(list) {
+  const done = (await DB.get('kv', 'serverGroups')) || [];
+  const have = new Set((await DB.all('items')).map(bookKey));
+  let changed = false;
+  for (const sg of list) {
+    if (!sg || !sg.id || done.includes(sg.id) || !(sg.members || []).every(m => have.has(m))) continue;
+    const g = await getGroups();
+    const gid = 's-' + sg.id;
+    if (!g[gid]) { g[gid] = { name: sg.name || 'Group', members: [], created: Date.now() }; await saveGroups(g); }
+    for (const m of sg.members) await addToGroup(gid, m);
+    done.push(sg.id); changed = true;
+  }
+  if (changed) await DB.put('kv', done, 'serverGroups');
+}
+async function groupSheet(gid) {
+  const g = (await getGroups())[gid]; if (!g) return;
+  openSheet(`<h3>${esc(g.name)}</h3><p class="hint">${g.members.length} items. Drag a book onto this group to add it.</p>` +
+    `<button class="row" data-a="rename">${ICON.text}<span class="l">Rename group</span></button>` +
+    `<button class="row" data-a="move">${ICON.folder}<span class="l">Move group to folder</span></button>` +
+    `<div class="sep"></div><button class="row" data-a="ungroup">${ICON.restart}<span class="l">Ungroup</span><span class="r">books stay in your library</span></button>`,
+  async a => {
+    if (a === 'rename') return nameSheet('Rename group', g.name, 'Rename', async name => {
+      const all = await getGroups(); if (all[gid]) { all[gid].name = name; await saveGroups(all); } closeSheet(); renderLib();
+    });
+    if (a === 'move') return groupFolderPick(gid);
+    if (a === 'ungroup') {
+      const all = await getGroups(); delete all[gid]; await saveGroups(all);
+      if (openGroup === gid) { if (history.state?.group) history.back(); openGroup = null; }
+      closeSheet(); renderLib();
+    }
+  });
+}
+async function groupFolderPick(gid) {
+  const folders = await getFolders(), g = (await getGroups())[gid], cur = (await getMeta(g.members[0])).folder || null;
+  openSheet(`<h3>Move group to folder</h3>` +
+    `<button class="row${!cur ? ' on' : ''}" data-a="f:">${!cur ? ICON.check : '<svg></svg>'}<span class="l">No folder</span></button>` +
+    folders.map(f => `<button class="row${cur === f ? ' on' : ''}" data-a="f:${esc(f)}">${cur === f ? ICON.check : ICON.folder}<span class="l">${esc(f)}</span></button>`).join(''),
+  async a => {
+    if (!a.startsWith('f:')) return;
+    for (const m of g.members) await setMeta(m, { folder: a.slice(2) || null });
+    closeSheet(); msg(a.slice(2) ? `Moved to ${a.slice(2)}.` : 'Removed from its folder.'); renderLib();
+  });
+}
+
+// drag: press and hold a book (touch) or drag it (mouse), drop it on another book or a group
+let drag = null, press = null, pressT = null, suppressClick = false;
+function startDrag(row, x, y) {
+  press = null;
+  const r = row.getBoundingClientRect();
+  const ghost = row.cloneNode(true);
+  ghost.className = 'book dragGhost';
+  Object.assign(ghost.style, { width: r.width + 'px', left: r.left + 'px', top: r.top + 'px' });
+  document.body.appendChild(ghost);
+  row.classList.add('dragSrc');
+  document.body.classList.add('dragging');
+  drag = { id: row.dataset.id, row, ghost, dx: x - r.left, dy: y - r.top, target: null };
+  moveDrag(x, y);
+}
+function moveDrag(x, y) {
+  if (!drag) return;
+  drag.ghost.style.left = (x - drag.dx) + 'px'; drag.ghost.style.top = (y - drag.dy) + 'px';
+  const hit = document.elementFromPoint(x, y);
+  let t = hit && hit.closest('#books .book[data-id], #books .book[data-gid], #outZone');
+  if (t && t.dataset.id === drag.id) t = null;
+  if (t && openGroup && t.dataset.id) t = null;  // inside a group, the only drop spot is "take out"
+  if (t !== drag.target) { drag.target?.classList.remove('dropOn'); t?.classList.add('dropOn'); drag.target = t; }
+  drag.y = y;
+  if (!drag.scroll) drag.scroll = setInterval(() => {
+    if (!drag) return;
+    if (drag.y < 90) scrollBy(0, -10); else if (drag.y > innerHeight - 110) scrollBy(0, 10);
+  }, 30);
+}
+async function endDrag(cancel) {
+  if (!drag) return;
+  const d = drag; drag = null;
+  clearInterval(d.scroll);
+  d.ghost.remove(); d.row.classList.remove('dragSrc'); d.target?.classList.remove('dropOn');
+  document.body.classList.remove('dragging');
+  const t = cancel ? null : d.target;
+  if (t?.id === 'outZone') { await removeFromGroup(d.id); msg('Taken out of the group.'); }
+  else if (t?.dataset.gid) { await addToGroup(t.dataset.gid, d.id); msg('Added to the group.'); }
+  else if (t?.dataset.id) { await groupBooks(t.dataset.id, d.id); msg('Grouped. Tap the group to open it.'); }
+  pendingRender = false;
+  renderLib();
+}
+const bookRow = el => !el.closest('[data-more], [data-gmore], [data-closegroup]') && el.closest('#books .book[data-id]');
+$('books').addEventListener('touchstart', e => {
+  if (e.touches.length !== 1) return;
+  const row = bookRow(e.target); if (!row) return;
+  const t = e.touches[0];
+  press = { x: t.clientX, y: t.clientY, row };
+  clearTimeout(pressT);
+  pressT = setTimeout(() => { if (press) { row.classList.add('lifting'); startDrag(row, press.x, press.y); setTimeout(() => row.classList.remove('lifting'), 200); } }, 420);
+}, { passive: true });
+document.addEventListener('touchmove', e => {
+  const t = e.touches[0];
+  if (drag) { e.preventDefault(); moveDrag(t.clientX, t.clientY); return; }
+  if (press && Math.hypot(t.clientX - press.x, t.clientY - press.y) > 10) { clearTimeout(pressT); press = null; }
+}, { passive: false });
+document.addEventListener('touchend', e => { clearTimeout(pressT); press = null; if (drag) { e.preventDefault(); suppressClick = true; setTimeout(() => { suppressClick = false; }, 400); endDrag(); } });
+document.addEventListener('touchcancel', () => { clearTimeout(pressT); press = null; endDrag(true); });
+document.addEventListener('contextmenu', e => { if (drag || press) e.preventDefault(); });
+// mouse: start dragging once it moves a little
+let mpress = null;
+$('books').addEventListener('mousedown', e => { if (e.button !== 0) return; const row = bookRow(e.target); if (row) mpress = { x: e.clientX, y: e.clientY, row }; });
+document.addEventListener('mousemove', e => {
+  if (drag) { moveDrag(e.clientX, e.clientY); return; }
+  if (mpress && Math.hypot(e.clientX - mpress.x, e.clientY - mpress.y) > 6) { const p = mpress; mpress = null; startDrag(p.row, e.clientX, e.clientY); }
+});
+document.addEventListener('mouseup', () => { mpress = null; if (drag) { suppressClick = true; setTimeout(() => { suppressClick = false; }, 400); endDrag(); } });
+
 // ---------- sheets ----------
 let sheetFn = null;
 function openSheet(html, fn) {
@@ -251,14 +441,17 @@ async function bookSheet(id) {
   const b = await getBook(id); if (!b) return;
   const meta = await getMeta(id), pos = await getPos(b), pct = progressOf(b, pos, meta);
   const fin = meta.finished || pct >= 99, inNp = !$('npView').classList.contains('hide');
+  const gid = groupIdOf(await getGroups(), id);
   openSheet(`<h3>${esc(b.title)}</h3><p class="hint">${b.parts.length ? `${b.complete ? '' : 'about '}${fmtLong(b.est)}` : 'Not ready yet'}${b.total > 1 ? ` · ${b.parts.length} of ${b.total} parts on this phone` : ''}${b.voice ? ` · ${esc(VOICES[b.voice] || b.voice)} voice` : ''}${b.figures ? ` · ${b.figures} diagram${b.figures > 1 ? 's' : ''}` : ''}</p>` +
     `<button class="row" data-a="move">${ICON.folder}<span class="l">Move to folder</span><span class="r">${esc(meta.folder || 'None')}</span></button>` +
+    (gid ? `<button class="row" data-a="ungroup">${ICON.folder}<span class="l">Take out of group</span></button>` : '') +
     (b.parts.length ? `<button class="row" data-a="fin">${ICON.done}<span class="l">${fin ? 'Mark as not finished' : 'Mark as finished'}</span></button>` +
       `<button class="row" data-a="restart">${ICON.restart}<span class="l">Start over</span></button>` : '') +
     (inNp ? `<div class="row">${ICON.text}<span class="l">Text size</span><span class="r"><button class="restore" data-a="fs-">A−</button> <button class="restore" data-a="fs+">A+</button></span></div>` : '') +
     `<div class="sep"></div><button class="row danger" data-a="del">${ICON.trash}<span class="l">Delete from this phone</span></button>`,
   async a => {
     if (a === 'move') return folderPick(id);
+    if (a === 'ungroup') { await removeFromGroup(id); closeSheet(); msg('Taken out of the group.'); renderLib(); }
     if (a === 'fin') { await setMeta(id, { finished: !fin }); if (fin && pct >= 99) await DB.put('kv', { p: partNo(b.parts[0]), t: 0, at: Date.now() }, 'bpos:' + id); closeSheet(); renderLib(); }
     if (a === 'restart') { await setMeta(id, { finished: false }); await DB.put('kv', { p: partNo(b.parts[0]), t: 0, at: Date.now() }, 'bpos:' + id); closeSheet(); if (cur && cur.b.id === id) seekAbs(0); renderLib(); }
     if (a === 'fs-') setFs(fs - 2);
@@ -275,7 +468,11 @@ async function folderPick(id) {
     `<div class="sep"></div><button class="row" data-a="new">${ICON.plus}<span class="l">New folder</span></button>`,
   async (a, t) => {
     if (a === 'new') return newFolderSheet(id);
-    if (a.startsWith('f:')) { await setMeta(id, { folder: a.slice(2) || null }); closeSheet(); msg(a.slice(2) ? `Moved to ${a.slice(2)}.` : 'Removed from its folder.'); renderLib(); }
+    if (a.startsWith('f:')) {
+      const f = a.slice(2) || null;
+      if ((meta.folder || null) !== f) await removeFromGroup(id);
+      await setMeta(id, { folder: f }); closeSheet(); msg(f ? `Moved to ${f}.` : 'Removed from its folder.'); renderLib();
+    }
   });
 }
 
@@ -336,6 +533,7 @@ async function delSheet(id) {
     }
     await DB.put('kv', true, 'deleted:' + id);
     await DB.del('kv', 'bpos:' + id);
+    await removeFromGroup(id);
     if ((await DB.get('kv', 'lastBook')) === id) await DB.del('kv', 'lastBook');
     renderLib();
     if (a === 'both') deleteRemote(b.parts).then(() => msg('Deleted from GitHub too.')).catch(err => msg('Deleted here. GitHub copy stayed: ' + err.message, true));
@@ -432,6 +630,7 @@ async function sync(quiet) {
       if (cur && bookKey(it) === cur.b.id) await refreshCur(it.id);
     }
     await DB.put('kv', gone, 'gone');
+    await applyServerGroups(idx.groups || []);
     const waiting = (await DB.all('items')).filter(i => i.status === 'converting');
     if (waiting.length) await runNote(waiting);
     if (failedDl) msg(failedDl + ' Tap the refresh button to try again.', true);
@@ -897,7 +1096,8 @@ $('setBack').onclick = () => { if (history.state?.set) history.back(); else hide
 addEventListener('popstate', () => {
   if (!$('sheet').classList.contains('hide')) closeSheet();
   if (!$('npView').classList.contains('hide')) { savePos(); closeNp(); }
-  if (!$('setView').classList.contains('hide')) hideSet();
+  else if (!$('setView').classList.contains('hide')) hideSet();
+  else if (openGroup && !history.state?.group) { openGroup = null; renderLib(); }
 });
 $('saveSet').onclick = async () => {
   S.token = $('token').value.trim(); S.repo = $('repo').value.trim() || S.repo;

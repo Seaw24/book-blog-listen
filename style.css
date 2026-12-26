@@ -153,3 +153,18 @@ body.hasMini .fab{bottom:calc(92px + env(safe-area-inset-bottom))}
 .setBody details{margin:18px 0;color:var(--mute)}
 .small{font-size:14px;color:var(--mute)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* groups and drag */
+.book{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.cover.stack{display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:4px;background:var(--chip);box-shadow:none}
+.cover.stack i{border-radius:4px;display:block;min-height:0}
+.groupHead{display:flex;align-items:center;gap:6px;padding:4px 0 10px;border-bottom:1px solid var(--line)}
+.groupHead h2{flex:1;margin:0;font-size:22px;font-weight:800;line-height:1.2}
+body.inGroup .shelfBar{display:none}
+.outZone{display:none;margin:10px 0;padding:18px;border:2px dashed var(--line);border-radius:12px;text-align:center;color:var(--mute);font-weight:600}
+body.dragging .outZone{display:block}
+.dragGhost{position:fixed;z-index:60;pointer-events:none;background:var(--card);border-radius:12px;padding:6px 10px;box-shadow:0 12px 32px rgba(0,0,0,.3);transform:scale(1.04);border-bottom:0}
+.dragSrc{opacity:.3}
+.dropOn{background:var(--hi);border-radius:12px;outline:2px solid var(--em)}
+.outZone.dropOn{color:var(--emd);border-color:var(--em)}
+.lifting{transform:scale(1.03);transition:transform .15s}
