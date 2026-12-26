@@ -45,5 +45,15 @@
    "missing_images": 0,
    "added": "2026-12-22T03:00:00Z"
   }
+ ],
+ "groups": [
+  {
+   "id": "demo-pair",
+   "name": "Hash table pair",
+   "members": [
+    "sample-book",
+    "sample-hash-tables"
+   ]
+  }
  ]
 }
