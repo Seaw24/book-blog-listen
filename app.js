@@ -182,7 +182,7 @@ async function renderLib() {
     const g = groups[openGroup];
     list = g.members.map(m => byId[m]).filter(Boolean);
     html = `<li class="groupHead"><button class="iconBtn" data-closegroup aria-label="Back to library"><svg viewBox="0 0 24 24"><path d="M15.4 7.4L14 6l-6 6 6 6 1.4-1.4L10.8 12z"/></svg></button><h2>${esc(g.name)}</h2><button class="iconBtn more" data-gmore="${esc(openGroup)}" aria-label="Group options">${ICON.more}</button></li>` +
-      `<li class="outZone" id="outZone">Drop here to take it out of the group</li>`;
+      `<li class="outZone" id="outZone">Drag a book here to take it out of the group</li>`;
   } else {
     // a group shows as one row, where its most recently played book would be
     const seen = new Set(), out = [];
