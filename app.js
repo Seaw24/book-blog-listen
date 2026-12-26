@@ -283,7 +283,7 @@ function groupName(a, b) {
   const x = a.split(/\s+/), y = b.split(/\s+/); let k = 0;
   while (k < x.length && k < y.length && x[k].replace(/[:,.]$/, '').toLowerCase() === y[k].replace(/[:,.]$/, '').toLowerCase()) k++;
   const common = x.slice(0, k).join(' ').replace(/[:,.\-–—]+$/, '').trim();
-  return common.split(/\s+/).length >= 2 ? common : 'Group';
+  return common.split(/\s+/).length >= 2 ? common : (a.split(/[:(]/)[0].trim() || 'Group');
 }
 async function removeFromGroup(id) {
   const g = await getGroups(), gid = groupIdOf(g, id);
