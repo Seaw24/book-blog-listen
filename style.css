@@ -162,7 +162,7 @@ body.hasMini .fab{bottom:calc(92px + env(safe-area-inset-bottom))}
 .groupHead h2{flex:1;margin:0;font-size:22px;font-weight:800;line-height:1.2}
 body.inGroup .shelfBar{display:none}
 .outZone{display:block;margin:10px 0;padding:14px;font-size:14px;border:2px dashed var(--line);border-radius:12px;text-align:center;color:var(--mute);font-weight:600}
-body.dragging .outZone{padding:22px;font-size:16px}
+body.dragging .outZone{border-color:var(--emd);color:var(--ink)}
 .dragGhost{position:fixed;z-index:60;pointer-events:none;background:var(--card);border-radius:12px;padding:6px 10px;box-shadow:0 12px 32px rgba(0,0,0,.3);transform:scale(1.04);border-bottom:0}
 .dragSrc{opacity:.3}
 .dropOn{background:var(--hi);border-radius:12px;outline:2px solid var(--em)}
