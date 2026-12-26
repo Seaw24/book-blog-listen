@@ -157,7 +157,7 @@ body.hasMini .fab{bottom:calc(92px + env(safe-area-inset-bottom))}
 /* groups and drag */
 .book{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .cover.stack{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:3px;padding:4px;background:var(--chip);box-shadow:none}
-.cover.stack i{border-radius:4px;display:block;min-height:0}
+.cover.stack i{border-radius:4px;display:block;width:100%;height:100%;min-height:20px}
 .groupHead{display:flex;align-items:center;gap:6px;padding:4px 0 10px;border-bottom:1px solid var(--line)}
 .groupHead h2{flex:1;margin:0;font-size:22px;font-weight:800;line-height:1.2}
 body.inGroup .shelfBar{display:none}
