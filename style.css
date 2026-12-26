@@ -87,6 +87,7 @@ body.hasMini .fab{bottom:calc(92px + env(safe-area-inset-bottom))}
 .text figure.on{border-color:var(--em)}
 .text figure img{width:100%;height:auto;display:block;border-radius:6px;background:#fff}
 .text figcaption{font-size:14px;color:var(--mute);margin-top:8px}
+.text pre.code{white-space:pre-wrap;word-break:break-word;font:.78em/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0 0 .9em}
 .text .gap{color:var(--mute);font-style:italic;font-size:.9em}
 .pg{font-size:12px;color:var(--mute);white-space:nowrap}
 .chips{display:flex;justify-content:center;gap:8px}

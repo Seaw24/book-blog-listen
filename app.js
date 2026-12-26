@@ -11,7 +11,7 @@ const fmtLong = s => { const m = Math.round((s || 0) / 60); return m >= 60 ? `${
 const au = $('au');
 let S = { token: '', repo: 'Seaw24/pdf-listen-data' };
 let pollT = null, lastSave = 0;
-const APP_VERSION = 13;
+const APP_VERSION = 14;
 const VOICES = { am_michael: 'Michael', af_heart: 'Heart' };
 const ICON = {
   more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
@@ -576,6 +576,7 @@ async function renderText(part) {
   $('npText').innerHTML = (cur.b.total > 1 ? `<div class="partHead">Part ${partNo(part)} of ${cur.b.total}</div>` : '') + segs.map((sg, i) => {
     if (sg.type === 'heading') return `<h3 class="seg" data-i="${i}">${sentHtml(sg, i)}</h3>`;
     if (sg.type === 'figure') return `<figure class="seg" data-i="${i}"><span class="s" data-i="${i}" data-k="0"></span>${figUrl[sg.src] ? `<img src="${figUrl[sg.src]}" alt="${esc(sg.text || 'Diagram')}">` : ''}<figcaption>${esc(sg.text || 'Diagram')} <span class="pg">Page ${sg.page}</span></figcaption></figure>`;
+    if (sg.type === 'code') return `<pre class="seg code" data-i="${i}">${(sg.sents || []).map((x, k) => `<span class="s" data-i="${i}" data-k="${k}">${esc(x.t)}</span>`).join('\n')}</pre>`;
     if (sg.type === 'gap') return `<p class="seg gap" data-i="${i}"><span class="s" data-i="${i}" data-k="0">An image was here in the original, but it did not print into the PDF.</span> <span class="pg">Page ${sg.page}</span></p>`;
     return `<p class="seg" data-i="${i}">${sentHtml(sg, i)}</p>`;
   }).join('');
