@@ -831,13 +831,21 @@ function checkWant() {
   if (au.readyState >= 1 && Math.abs(au.currentTime - cur.want) < 1.5) { cur.want = null; return; }
   if (au.readyState < 1 && au.paused) return;  // not loaded yet: it starts at the right time on play
   if (cur.reloaded) return applyWant();
-  cur.reloaded = true;
+  reloadAt(cur.want);
+}
+// iPhone and iPad (iPadOS says it's a Mac): an in-place jump in saved audio is often ignored there,
+// while starting a part at a time works, so a jump restarts the part at the new time.
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function reloadAt(t) {
   const playing = !au.paused || +au.dataset.autoplay;
-  au.src = `${cur.url}#t=${cur.want.toFixed(2)}`;
+  cur.want = t; cur.reloaded = true;
+  au.src = `${cur.url}#t=${t.toFixed(2)}`;
   au.dataset.autoplay = playing ? 1 : 0;
   if (playing) au.play().catch(() => {});
+  setTimeout(applyWant, 800);
 }
 function seekIn(t) {
+  if (IOS && cur.url) return reloadAt(t);
   cur.want = t; cur.reloaded = false;
   if (au.readyState >= 1) { try { au.currentTime = t; } catch (e) {} }
   setTimeout(checkWant, 600); setTimeout(checkWant, 1800);
@@ -1060,8 +1068,9 @@ function checkSleep() {
   if (!sleep || !cur) return;
   const hit = sleep.chapter ? chIndex(absNow()) !== sleep.ch : Date.now() >= sleep.until;
   if (!hit) return;
-  if (sleep.chapter) { const c = cur.ch[sleep.ch + 1]; if (c) { au.currentTime = Math.max(0, c.abs - offsetOf(cur.b, partNo(cur.part))); } }
-  au.pause(); setSleep(null); savePos();
+  au.pause();
+  if (sleep.chapter) { const c = cur.ch[sleep.ch + 1]; if (c) { seekIn(Math.max(0, c.abs - offsetOf(cur.b, partNo(cur.part)) + 0.01)); } }
+  setSleep(null); savePos();
   flashNote('Sleep timer stopped it');
 }
 $('sleepBtn').onclick = () => {
