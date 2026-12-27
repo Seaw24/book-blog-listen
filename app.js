@@ -1005,7 +1005,7 @@ const isSection = c => /^\d+(\.\d+)+\s/.test(c.title);
 function chapterSheet(openK) {
   if (!cur) return;
   const a = absNow(), i = chIndex(a);
-  const ch = cur.ch, nested = ch.length > 20 && ch.some(isSection) && ch.some(c => !isSection(c));
+  const ch = cur.ch, nested = ch.length > 12 && ch.some(isSection) && ch.some(c => !isSection(c));
   const parentOf = k => { while (k > 0 && nested && isSection(ch[k])) k--; return k; };
   const here = parentOf(i), open = openK == null ? here : openK;
   const row = (c, k, sub) => `<button class="row chRow${sub ? ' sub' : ''}${k === i ? ' on' : ''}${k < i ? ' played' : ''}" data-a="c${k}"${c.missing ? ' disabled style="opacity:.45"' : ''}><span class="l">${esc(c.title)}</span><span class="r">${c.missing ? 'converting' : fmt(c.abs)}</span></button>`;
