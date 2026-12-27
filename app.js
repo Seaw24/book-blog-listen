@@ -11,7 +11,7 @@ const fmtLong = s => { const m = Math.round((s || 0) / 60); return m >= 60 ? `${
 const au = $('au');
 let S = { token: '', repo: 'Seaw24/pdf-listen-data' };
 let pollT = null, lastSave = 0;
-const APP_VERSION = 18;
+const APP_VERSION = 19;
 const VOICES = { am_michael: 'Michael', af_heart: 'Heart' };
 const ICON = {
   more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
@@ -1008,7 +1008,7 @@ function chapterSheet(openK) {
   const ch = cur.ch, nested = ch.length > 12 && ch.some(isSection) && ch.some(c => !isSection(c));
   const parentOf = k => { while (k > 0 && nested && isSection(ch[k])) k--; return k; };
   const here = parentOf(i), open = openK == null ? here : openK;
-  const row = (c, k, sub) => `<button class="row chRow${sub ? ' sub' : ''}${k === i ? ' on' : ''}${k < i ? ' played' : ''}" data-a="c${k}"${c.missing ? ' disabled style="opacity:.45"' : ''}><span class="l">${esc(c.title)}</span><span class="r">${c.missing ? 'converting' : fmt(c.abs)}</span></button>`;
+  const row = (c, k, sub) => `<button class="row chRow${sub ? ' chSub' : ''}${k === i ? ' on' : ''}${k < i ? ' played' : ''}" data-a="c${k}"${c.missing ? ' disabled style="opacity:.45"' : ''}><span class="l">${esc(c.title)}</span><span class="r">${c.missing ? 'converting' : fmt(c.abs)}</span></button>`;
   let html = `<h3>Chapters</h3><p class="hint">${esc(cur.b.title)} · now at ${esc(ch[i]?.title || '')}</p>`;
   ch.forEach((c, k) => {
     if (nested && isSection(c)) { if (parentOf(k) === open) html += row(c, k, true); return; }
