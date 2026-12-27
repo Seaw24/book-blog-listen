@@ -168,3 +168,9 @@ body.dragging .outZone{border-color:var(--emd);color:var(--ink)}
 .dropOn{background:var(--hi);border-radius:12px;outline:2px solid var(--em)}
 .outZone.dropOn{color:var(--emd);border-color:var(--em)}
 .lifting{transform:scale(1.03);transition:transform .15s}
+.chLine{display:flex;align-items:center}
+.chLine .row{flex:1;min-width:0}
+.chMore{flex:none;min-width:40px;height:32px;margin-right:12px;border:0;border-radius:16px;background:var(--chip);color:var(--mute);font:600 13px/1 inherit;cursor:pointer}
+.row.sub{padding-left:36px;font-size:15px}
+.row.sub .l{color:var(--mute)}
+.row.sub.on .l{color:var(--emd)}

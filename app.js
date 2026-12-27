@@ -11,7 +11,7 @@ const fmtLong = s => { const m = Math.round((s || 0) / 60); return m >= 60 ? `${
 const au = $('au');
 let S = { token: '', repo: 'Seaw24/pdf-listen-data' };
 let pollT = null, lastSave = 0;
-const APP_VERSION = 16;
+const APP_VERSION = 17;
 const VOICES = { am_michael: 'Michael', af_heart: 'Heart' };
 const ICON = {
   more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
@@ -701,7 +701,7 @@ async function download(it, local) {
     msg(`Saving ${name}: ${label}…`, true);
     const b = await fetchFile(`library/${it.id}/${f}`, p => msg(`Saving ${name}: ${label} ${p}%`, true));
     if (f === 'timeline.json') tl = JSON.parse(await b.text());
-    else blobs[f] = b;
+    else blobs[f] = f.endsWith('.mp3') && b.type !== 'audio/mpeg' ? new Blob([b], { type: 'audio/mpeg' }) : b;
   }
   // write only once everything arrived, so a half download never replaces a good copy
   for (const [f, b] of Object.entries(blobs)) await DB.put('files', b, it.id + '/' + f);
@@ -726,7 +726,11 @@ addEventListener('online', () => sync(true));
 let cur = null, urls = [];
 let SENTS = [], sI = -1, browsing = false, autoScrolling = false, undoT = null;
 let scrubbing = false, scrubFrom = 0;
-const absNow = () => cur ? offsetOf(cur.b, partNo(cur.part)) + (au.currentTime || 0) : 0;
+// cur.want: where the audio should be, until the audio element shows it got there.
+// iPhone Safari can ignore a jump (more so before the part has loaded), so every jump is checked.
+const curT = () => cur && cur.want != null ? cur.want : (au.currentTime || 0);
+const absNow = () => cur && cur.part ? offsetOf(cur.b, partNo(cur.part)) + curT() : 0;
+let loadSeq = 0;
 const total = () => cur ? Math.max(cur.b.est, 1) : 1;
 const chIndex = a => { let i = 0; cur.ch.forEach((c, k) => { if (c.abs <= a + 0.5) i = k; }); return i; };
 
@@ -736,30 +740,41 @@ async function openBook(id, open, autoplay) {
   if (!b || !b.parts.length) return;
   savePos();
   const pos = await getPos(b), meta = await getMeta(id);
-  let part = b.parts.find(p => partNo(p) === pos.p) || b.parts[0];
-  let t = part === b.parts.find(p => partNo(p) === pos.p) ? pos.t || 0 : 0;
+  let part = b.parts.find(p => partNo(p) === pos.p), t = pos.t || 0;
+  if (!part) {  // the part you were on isn't on this phone right now: start at the closest one, keep your saved spot
+    part = [...b.parts].reverse().find(p => partNo(p) < (pos.p || 1)) || b.parts[0]; t = 0;
+    if (open || autoplay) msg(`Part ${pos.p} isn't on this phone yet. Tap the refresh button to get it. Your spot is kept.`, true);
+  }
   if (meta.finished || (b.complete && partNo(part) === partNo(b.parts[b.parts.length - 1]) && t > part.duration - 3)) { part = b.parts[0]; t = 0; }
   if (open || autoplay) { await setMeta(id, { last: Date.now() }); DB.put('kv', id, 'lastBook'); }
-  cur = { b, part: null, ch: chaptersOf(b), wasFinished: !!meta.finished };
+  cur = { b, part: null, ch: chaptersOf(b), wasFinished: !!meta.finished, want: null, touched: false };
   await loadPart(part, t, autoplay);
   if (open) openNp();
   paintMini();
 }
 
 async function loadPart(part, t, autoplay) {
+  const my = ++loadSeq;
   au.pause();
-  urls.forEach(URL.revokeObjectURL); urls = [];
   const audio = await DB.get('files', part.id + '/audio.mp3');
+  if (my !== loadSeq) return false;  // a newer tap won
   if (!audio) { msg('Audio missing on this phone. Tap the refresh button to download it again.', true); return false; }
+  urls.forEach(URL.revokeObjectURL); urls = [];
   cur.part = part;
-  const u = URL.createObjectURL(audio); urls.push(u);
+  // give the audio its type: without it iPhone Safari may not let you jump around in it
+  const u = URL.createObjectURL(audio.type === 'audio/mpeg' ? audio : new Blob([audio], { type: 'audio/mpeg' })); urls.push(u); cur.url = u;
+  t = t > 0 && t < part.duration - 1 ? t : 0;
+  cur.want = t || null; cur.reloaded = false;
   await renderText(part);
-  au.src = u;
-  au.dataset.resume = t > 0 && t < part.duration - 1 ? t : 0;
+  if (my !== loadSeq) return false;
+  // #t= makes Safari start the part at the right time itself
+  au.src = t ? `${u}#t=${t.toFixed(2)}` : u;
   au.dataset.autoplay = autoplay ? 1 : 0;
+  if (autoplay) au.play().catch(() => {});
   au.playbackRate = au.defaultPlaybackRate = speed;
   paintNp(); paintTime();
-  highlight(+au.dataset.resume, true);
+  highlight(t, true);
+  if (t) setTimeout(checkWant, 1500);
   setMediaMeta();
   return true;
 }
@@ -793,7 +808,7 @@ async function renderText(part) {
 async function refreshCur(changedId) {
   const b = await getBook(cur.b.id);
   if (!b) return;
-  const t = au.currentTime, wasPlaying = !au.paused;
+  const t = curT(), wasPlaying = !au.paused;
   cur.b = b; cur.ch = chaptersOf(b);
   const fresh = b.parts.find(p => p.id === cur.part.id);
   if (changedId === cur.part.id && fresh) await loadPart(fresh, t, wasPlaying);
@@ -803,24 +818,54 @@ async function refreshCur(changedId) {
 
 function unload() { au.pause(); au.removeAttribute('src'); au.load(); urls.forEach(URL.revokeObjectURL); urls = []; cur = null; SENTS = []; paintMini(); }
 
+function applyWant() {
+  if (!cur || cur.want == null || au.readyState < 1) return;
+  const d = isFinite(au.duration) && au.duration ? au.duration : cur.part.duration;
+  if (cur.want > d - 0.3) cur.want = Math.max(0, d - 0.3);
+  if (Math.abs(au.currentTime - cur.want) < 1.5) { cur.want = null; return; }
+  if (!au.seeking) { try { au.currentTime = cur.want; } catch (e) {} }
+}
+// if the jump still didn't land, reload the part starting at that time
+function checkWant() {
+  if (!cur || cur.want == null) return;
+  if (au.readyState >= 1 && Math.abs(au.currentTime - cur.want) < 1.5) { cur.want = null; return; }
+  if (au.readyState < 1 && au.paused) return;  // not loaded yet: it starts at the right time on play
+  if (cur.reloaded) return applyWant();
+  cur.reloaded = true;
+  const playing = !au.paused || +au.dataset.autoplay;
+  au.src = `${cur.url}#t=${cur.want.toFixed(2)}`;
+  au.dataset.autoplay = playing ? 1 : 0;
+  if (playing) au.play().catch(() => {});
+}
+function seekIn(t) {
+  cur.want = t; cur.reloaded = false;
+  if (au.readyState >= 1) { try { au.currentTime = t; } catch (e) {} }
+  setTimeout(checkWant, 600); setTimeout(checkWant, 1800);
+}
 async function seekAbs(a, keepBrowse) {
   if (!cur) return;
+  cur.touched = true;
   a = Math.max(0, Math.min(total() - 0.2, a));
   const L = locate(cur.b, a);
   if (!L.part) { msg(`Part ${L.n} is still converting. It shows up here when it's ready.`); flashNote(`Part ${L.n} is still converting`); return; }
   if (!keepBrowse) { browsing = false; $('backToCur').classList.add('hide'); }
-  if (L.part.id !== cur.part.id) { const wasPlaying = !au.paused; await loadPart(L.part, L.t, wasPlaying); }
-  else { au.currentTime = Math.min(L.t, (au.duration || L.part.duration) - 0.1); paintTime(); highlight(au.currentTime, true); }
+  if (L.part.id !== cur.part.id) { const wasPlaying = !au.paused || +au.dataset.autoplay; await loadPart(L.part, L.t, wasPlaying); }
+  else { seekIn(Math.min(L.t, L.part.duration - 0.3)); paintTime(); highlight(L.t, true); }
   savePos();
 }
-const toggle = () => { if (!cur) return; if (au.paused) au.play().catch(err => msg('Could not play: ' + err.message)); else au.pause(); };
+const toggle = () => {
+  if (!cur) return;
+  cur.touched = true;
+  if (au.paused) { applyWant(); au.play().catch(err => msg('Could not play: ' + err.message)); } else au.pause();
+};
 
 au.addEventListener('loadedmetadata', () => {
-  const r = +au.dataset.resume; if (r) { au.currentTime = r; au.dataset.resume = 0; }
+  applyWant();
   paintTime();
-  if (+au.dataset.autoplay) { au.dataset.autoplay = 0; au.play().catch(() => {}); }
+  if (+au.dataset.autoplay) { au.dataset.autoplay = 0; if (au.paused) au.play().catch(() => { paintPlay(); flashNote('Tap play to continue'); }); }
 });
-au.onplay = () => { paintPlay(); if (cur?.wasFinished) { cur.wasFinished = false; setMeta(cur.b.id, { finished: false }); } };
+for (const ev of ['canplay', 'playing', 'seeked']) au.addEventListener(ev, applyWant);
+au.onplay = () => { if (cur) cur.touched = true; au.dataset.autoplay = 0; paintPlay(); if (cur?.wasFinished) { cur.wasFinished = false; setMeta(cur.b.id, { finished: false }); } };
 au.onpause = () => { paintPlay(); savePos(); };
 au.onended = async () => {
   savePos();
@@ -832,16 +877,18 @@ au.onended = async () => {
 };
 au.ontimeupdate = () => {
   if (!cur) return;
+  if (cur.want != null) applyWant();
   if (!scrubbing) paintTime();
-  highlight(au.currentTime);
+  highlight(curT());
   checkSleep();
   if (Date.now() - lastSave > 5000) savePos();
 };
 
 function savePos() {
-  if (!cur || !cur.part || !au.src) return;
+  // opening a book never overwrites its saved spot; only playing or jumping does
+  if (!cur || !cur.part || !au.src || !cur.touched) return;
   lastSave = Date.now();
-  DB.put('kv', { p: partNo(cur.part), t: au.currentTime, at: Date.now() }, 'bpos:' + cur.b.id);
+  DB.put('kv', { p: partNo(cur.part), t: curT(), at: Date.now() }, 'bpos:' + cur.b.id);
 }
 addEventListener('pagehide', savePos);
 
@@ -902,7 +949,7 @@ function openNp() {
   document.documentElement.style.overflow = 'hidden';
   if (history.state?.np !== 1) history.pushState({ np: 1 }, '', '#play');
   paintMini(); paintNp(); paintTime(); paintPlay();
-  if (!$('npText').classList.contains('hide')) highlight(au.currentTime, true);
+  if (!$('npText').classList.contains('hide')) highlight(curT(), true);
 }
 function closeNp() {
   $('npView').classList.add('hide');
@@ -921,7 +968,7 @@ function setTab(t) {
   $('tabPlayer').setAttribute('aria-selected', t === 'p'); $('tabText').setAttribute('aria-selected', t === 't');
   $('npPlayer').classList.toggle('hide', t !== 'p'); $('npText').classList.toggle('hide', t !== 't');
   DB.put('kv', t, 'tab');
-  if (t === 't') { browsing = false; $('backToCur').classList.add('hide'); highlight(au.currentTime, true); }
+  if (t === 't') { browsing = false; $('backToCur').classList.add('hide'); highlight(curT(), true); }
   else $('backToCur').classList.add('hide');
 }
 $('tabPlayer').onclick = () => setTab('p');
@@ -945,13 +992,29 @@ function nextChapter() {
 $('prevCh').onclick = prevChapter;
 $('nextCh').onclick = nextChapter;
 
-function chapterSheet() {
+// a heading like "6.2 Example" is a section of the chapter above it
+const isSection = c => /^\d+(\.\d+)+\s/.test(c.title);
+function chapterSheet(openK) {
   if (!cur) return;
   const a = absNow(), i = chIndex(a);
-  openSheet(`<h3>Chapters</h3><p class="hint">${cur.ch.length} in ${esc(cur.b.title)}</p>` + cur.ch.map((c, k) =>
-    `<button class="row${k === i ? ' on' : ''}${k < i ? ' played' : ''}" data-a="c${k}"${c.missing ? ' disabled style="opacity:.45"' : ''}><span class="l">${esc(c.title)}</span><span class="r">${c.missing ? 'converting' : fmt(c.abs)}</span></button>`).join(''),
-  a2 => { if (a2[0] !== 'c') return; const c = cur.ch[+a2.slice(1)]; if (c && !c.missing) { closeSheet(); seekAbs(c.abs + 0.01); } });
-  const on = $('sheetBody').querySelector('.row.on'); if (on) on.scrollIntoView({ block: 'center' });
+  const ch = cur.ch, nested = ch.length > 20 && ch.some(isSection) && ch.some(c => !isSection(c));
+  const parentOf = k => { while (k > 0 && nested && isSection(ch[k])) k--; return k; };
+  const here = parentOf(i), open = openK == null ? here : openK;
+  const row = (c, k, sub) => `<button class="row chRow${sub ? ' sub' : ''}${k === i ? ' on' : ''}${k < i ? ' played' : ''}" data-a="c${k}"${c.missing ? ' disabled style="opacity:.45"' : ''}><span class="l">${esc(c.title)}</span><span class="r">${c.missing ? 'converting' : fmt(c.abs)}</span></button>`;
+  let html = `<h3>Chapters</h3><p class="hint">${esc(cur.b.title)} · now at ${esc(ch[i]?.title || '')}</p>`;
+  ch.forEach((c, k) => {
+    if (nested && isSection(c)) { if (parentOf(k) === open) html += row(c, k, true); return; }
+    const n = nested ? ch.slice(k + 1).findIndex(x => !isSection(x)) : 0;
+    const subs = nested ? (n < 0 ? ch.length - k - 1 : n) : 0;
+    html += `<div class="chLine${k === here ? ' here' : ''}">${row(c, k)}${subs ? `<button class="chMore" data-a="x${k}" aria-label="${k === open ? 'Hide' : 'Show'} ${subs} sections">${k === open ? '−' : subs}</button>` : ''}</div>`;
+  });
+  openSheet(html, a2 => {
+    if (a2[0] === 'x') { const k = +a2.slice(1), top = $('sheet').scrollTop; chapterSheet(k === open ? -1 : k); $('sheet').scrollTop = top; return; }
+    if (a2[0] !== 'c') return;
+    const c = ch[+a2.slice(1)];
+    if (c && !c.missing) { closeSheet(); seekAbs(c.abs + 0.01); }
+  });
+  if (openK == null) requestAnimationFrame(() => { const on = $('sheetBody').querySelector('.row.on') || $('sheetBody').querySelector('.here'); if (on) on.scrollIntoView({ block: 'center' }); });
 }
 
 // speed, 0.5x to 3x
@@ -1046,13 +1109,13 @@ $('npText').addEventListener('click', e => {
   const x = SENTS.find(z => z.el === el);
   if (!x) return;
   browsing = false; $('backToCur').classList.add('hide');
-  au.currentTime = x.a + 0.01; highlight(au.currentTime, true); paintTime();
+  cur.touched = true; seekIn(x.a + 0.01); highlight(x.a + 0.01, true); paintTime();
   if (au.paused) toggle();
 });
 const userScroll = () => { if (!autoScrolling && cur && !$('npText').classList.contains('hide')) { browsing = true; $('backToCur').classList.remove('hide'); } };
 $('npText').addEventListener('touchmove', userScroll, { passive: true });
 $('npText').addEventListener('wheel', userScroll, { passive: true });
-$('backToCur').onclick = () => { browsing = false; $('backToCur').classList.add('hide'); highlight(au.currentTime, true); };
+$('backToCur').onclick = () => { browsing = false; $('backToCur').classList.add('hide'); highlight(curT(), true); };
 const sentAt = t => { let i = -1; for (let k = 0; k < SENTS.length; k++) { if (SENTS[k].a <= t + 0.05) i = k; else break; } return i; };
 function highlight(t, force) {
   if (!cur || !SENTS.length) return;
