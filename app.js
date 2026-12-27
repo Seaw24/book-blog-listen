@@ -835,7 +835,7 @@ function checkWant() {
 }
 // iPhone and iPad (iPadOS says it's a Mac): an in-place jump in saved audio is often ignored there,
 // while starting a part at a time works, so a jump restarts the part at the new time.
-const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) || /[?&]ios=1/.test(location.search);
 function reloadAt(t) {
   const playing = !au.paused || +au.dataset.autoplay;
   cur.want = t; cur.reloaded = true;
